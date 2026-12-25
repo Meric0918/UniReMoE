@@ -271,12 +271,12 @@ distinct parameter subspaces via a sample-level relation gate. Placing these
 position-wise experts on the peptide residue axis---the only representation all
 three relations share despite unequal input scopes---keeps \PH{} free of TCR
 information and \PT{} free of HLA information while passing the transformed
-\PH{} residue sequence directly into the triple block. The shared--private
-topology itself is adopted from multi-task learning \citep{tang2020ple}; our
-contribution lies in analysing why binary and ternary immune tasks conflict,
-designing this placement and relation-conditioned routing to resolve it, and
-measuring the learned shared gate fraction $\alpha_r$ to verify the
-decomposition empirically. Third, recognising that \PHT{} is a dual-binding process governed by both \PH{}
+\PH{} residue sequence directly into the triple block. Building on the
+shared--private expert paradigm from multi-task learning \citep{tang2020ple},
+we adapt it to immune binding by diagnosing the binary--ternary task conflict,
+placing position-wise experts on the shared peptide residue axis under
+relation-conditioned routing, and tracking the learned shared gate fraction
+$\alpha_r$ to evaluate cross-relation sharing empirically. Third, recognising that \PHT{} is a dual-binding process governed by both \PH{}
 and \PT{} (unlike Fusion-pMT, which transfers only \PH{}$\rightarrow$\PHT{}),
 we inject unpooled \PT{} residue representations into the triple branch through
 an HLA-conditioned per-residue gate; this establishes bidirectional knowledge
@@ -322,10 +322,11 @@ design adapts naturally to immune binding: shared experts capture common
 peptide properties, private experts isolate task-specific presentation,
 recognition and ternary-cooperative patterns, and relation-conditioned routing
 prevents opposing binary/ternary gradients from overwriting one another while
-keeping \PH{} free of TCR inputs and \PT{} free of HLA inputs. Adopting the
-shared--private topology from multi-task learning \citep{tang2020ple}, we
-contribute the conflict analysis, the residue-axis placement over unequal input
-scopes, and an empirical test via the shared gate mass $\alpha_r$.
+keeping \PH{} free of TCR inputs and \PT{} free of HLA inputs. Extending the
+shared--private expert paradigm \citep{tang2020ple} to relations with unequal
+input scopes, we contribute the binary--ternary conflict analysis, residue-axis
+in-block placement with relation-conditioned routing, and empirical validation
+via the shared gate mass $\alpha_r$.
 \item \textbf{HLA-conditioned, residue-level \PT{}$\rightarrow$\PHT{} gated
 transfer enabling bidirectional \PT{}/\PHT{} optimisation.} Whereas Fusion-pMT
 \citep{ma2025fusionpmt} transfers only independently trained \PH{} interaction
@@ -340,14 +341,16 @@ backward propagation feeds regulated \PHT{} supervision back to the \PT{}
 interaction module---providing cross-task regularisation while letting the HLA
 gate suppress negative transfer on discordant samples (such as \texttt{010}).
 \item \textbf{Label-aware directional consistency objective for output-space
-coherence.} Even with shared--private MoE resolving parameter-space conflict
-and gated transfer governing cross-branch feature flow, independent BCE losses
-leave the three heads free to emit logically contradictory scores, while hard
-probability hierarchies ($\hat y_{\PHTm}\le\min(\hat y_{\PHm},\hat y_{\PTm})$)
-ignore distinct head calibrations and let an under-confident pair head suppress
-valid triple predictions. Our four soft squared-hinge terms activate selectively
-per observed label class, freeze the label-designated reference via
-stop-gradient, and update only the output whose own label agrees with the
+coherence.} Mirroring the biological two-checkpoint cascade---where ternary
+\PHT{} engagement physically requires both allele-specific \PH{} presentation
+and \PT{} receptor complementarity, while a verified \texttt{111} complex
+entails that both interfaces succeeded---independent BCE losses leave the three
+heads free to emit biologically contradictory scores, whereas hard probability
+hierarchies ($\hat y_{\PHTm}\le\min(\hat y_{\PHm},\hat y_{\PTm})$) ignore
+distinct head calibrations and let an under-confident pair head suppress valid
+triple predictions. Our four soft squared-hinge terms activate selectively per
+observed label class, freeze the label-designated reference via stop-gradient,
+and update only the output whose own label agrees with the
 correction---reducing cross-head violations without distorting discordant
 classes (\texttt{010}, \texttt{100}) or imposing a brittle hard hierarchy.
 \item \TODO{empirical contribution sentence -- fill once results exist}
@@ -423,8 +426,9 @@ external interaction graphs or uniform MHC averaging; second, it resolves
 binary--ternary interference with a learned shared--private expert mixture on
 the peptide residue axis rather than static sharing; third, it preserves
 residue-level transfer into the triple head and couples all three outputs with
-a directional consistency objective. We inherit, rather than claim, the basic
-idea that abundant \PH{} supervision can support scarce \PT{} prediction.
+a directional consistency objective. Following prior unified frameworks, we
+leverage abundant \PH{} supervision to support data-scarce \PT{} learning while
+extending unified modelling to explicit, sequence-level ternary prediction.
 
 \subsection{Hierarchical transfer from a pair task to the
 triple}\label{sec:related:transfer}
@@ -451,49 +455,47 @@ HLA side and the peptide side separately, and models residue--residue
 interaction with bilinear attention over paired receptor $\alpha$/$\beta$
 chains and ESMFold-predicted structures \citep{cao2026strimap}.
 
-We adopt the central insight of this line --- that the unpooled pair
-representation, not a pooled score, is what the triple task should consume ---
-and we do not claim it. Our increments over it are three, and each is narrow.
-First, all three of these methods transfer in one direction only, from \PH{} to
-the triple, and none of them has an independently supervised peptide--TCR
-branch; we add one, so that the triple task receives recognition evidence that
-was itself trained against \PT{} labels rather than inferred from the triple
-objective alone. Second, Fusion-pMT and \citet{niu2025attention} replace \PH{}
-training with triple training in a second stage, and StriMap freezes its \PH{}
-predictor outright, so in all three the information flow is one-directional and
-the pair task cannot benefit from triple supervision; we keep the three
-supervisions active throughout training and leave both transfer paths
-differentiable, so triple gradients continue to shape the binary interaction
-modules. Third, StriMap's gate mixes two representations \emph{of the same
-entity} --- a frozen pretrained one against a task-specific one --- whereas our
-gate controls how much of a \emph{different relation's} representation enters
-the triple path at each peptide residue.
+Building on the key insight of this line---that the triple branch should
+consume unpooled residue-level interaction representations rather than a pooled
+score---\method{} extends hierarchical transfer in three important respects.
+First, all three prior methods transfer unidirectionally from \PH{} to the
+triple and lack an independently supervised peptide--TCR branch; we add one so
+that the triple task receives recognition features trained directly against
+\PT{} labels rather than inferred solely from ternary supervision. Second,
+Fusion-pMT and \citet{niu2025attention} replace \PH{} training with triple
+training in a second stage, and StriMap freezes its \PH{} predictor outright,
+preventing the binary branches from benefiting from ternary supervision; we
+keep all three supervisions active jointly and leave both transfer paths
+differentiable, enabling ternary gradients to regularise and refine the binary
+interaction modules. Third, whereas StriMap's gate mixes two representations
+\emph{of the same entity} (frozen pretrained versus task-specific), our
+HLA-conditioned gate regulates how much of a \emph{distinct relation's} (\PT{})
+representation enters the triple path at each peptide residue.
 
-Two limits of that comparison must be stated plainly. StriMap consumes paired
-$\alpha$/$\beta$ chains and predicted three-dimensional structure, while we use
-a single CDR3$\beta$ loop and no structural input, so we cannot claim more
-complete modelling of the molecular interaction; our claim is confined to how
-supervision is used and how representations are transferred. And the
-differential objective of \citet{niu2025attention} compares two samples within
-one task, whereas our consistency terms compare three outputs of one sample
-across tasks; the two are complementary, and ours is not a substitute for
-learning from real triple negatives.
+For fair comparison, we note two scope differences with these methods. StriMap
+additionally incorporates paired receptor $\alpha$/$\beta$ chains and predicted
+three-dimensional structures, whereas \method{} operates purely from
+single-chain CDR3$\beta$ sequences without structural inputs; our advances
+focus on multi-relation supervision and cross-branch representation transfer.
+Likewise, the within-task differential objective of \citet{niu2025attention}
+compares two samples inside one task, whereas our consistency terms couple
+three task outputs on the same sample; the two objectives are complementary.
 
-Table~\ref{tab:positioning} summarises where each mechanism we build on comes
-from and what we change about it. We state the inherited mechanism first in
-every row, because three of our six rows adopt a published design and alter
-only its carrier, its conditioning or its supervision.
+Table~\ref{tab:positioning} positions \method{} against representative prior
+methods across our four technical contributions, summarising the foundational
+mechanisms we build upon, their limitations in a unified sequence-level
+three-relation setting, and our architectural and algorithmic extensions.
 
 \begin{table*}[!t]
-\caption{Mechanisms this work builds on, the limitation of each as it stands in
-the cited work, and the specific change we make. Rows are grouped by which of
-our four technical contributions they bear on. No row claims a mechanism as ours
-unless the final column says so.\label{tab:positioning}}
+\caption{Positioning of \method{} relative to representative prior methods,
+grouped by our four technical contributions. Each row summarises the related
+foundational mechanism, its limitation in our unified sequence-level
+three-relation setting, and our extension.\label{tab:positioning}}
 \tabcolsep=0pt%
 \begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}p{0.16\textwidth}p{0.27\textwidth}p{0.25\textwidth}p{0.27\textwidth}@{\extracolsep{\fill}}}
 \toprule
-Prior work & Mechanism we take from it & Limitation for our setting
-& What we change\\
+Prior work & Related mechanism & Limitation for our setting
+& Our extension\\
 \midrule
 \multicolumn{4}{@{}l}{\textit{Bearing on contributions 1--2: unified
 three-relation modelling and shared--private experts}}\\
@@ -509,76 +511,77 @@ MMoE \citep{ma2018mmoe}
 distributions reported as a diagnostic.
 & No task-private experts, so relation-specific signals have nowhere to live;
 experts act on a pooled vector.
-& We keep the per-task gate and the diagnostic, and add private experts.\\
+& Retains per-task gating and gate-mass diagnostics while adding branch-private
+experts on residue-level tensors.\\
 CGC / PLE \citep{tang2020ple}
-& Shared expert module plus task-exclusive modules, fused by a dense per-task
-gate. \textbf{This is the topology we use.}
-& Posited as a general remedy for competing tasks; where its sample space is
-heterogeneous, the tasks still read one common input representation and differ
-only in label coverage; experts are MLPs on pooled vectors feeding a task
-tower; gate reads raw input features.
-& We show why this decomposition resolves binary--ternary conflict in immune
-binding and place it where relations with unequal input scopes can reach it:
-position-wise experts on the peptide axis, output continuing into the triple
-interaction, gate conditioned on a relation summary.\\
+& Shared expert module plus task-exclusive modules fused by a dense per-task
+gate.
+& Designed for tasks sharing one common input representation (even under
+heterogeneous label coverage); experts are MLPs on pooled vectors feeding task
+towers, with gates reading raw input features.
+& Adapts shared--private routing to resolve binary--ternary immune conflict
+across unequal input scopes: position-wise experts on the peptide axis,
+output continuing into the triple block, and gating conditioned on a relation
+summary.\\
 NeoMUST \citep{ma2024neomust}
-& The same gate-control topology applied in immunopeptidomics, with
-uncertainty task weighting and conflict-averse gradients.
-& Both tasks are peptide--MHC over one input pair, so sharing across differing
-input scopes is untested; no triple relation.
-& Three relations with different inputs. We use no gradient surgery and claim
-no advantage in handling gradient conflict.\\
+& Customized gate-control topology in immunopeptidomics, paired with
+uncertainty weighting and conflict-averse gradients.
+& Both tasks operate over the same peptide--MHC input pair, without testing
+sharing across differing input scopes or a ternary relation.
+& Unifies three relations with distinct input scopes, resolving binary--ternary
+conflict through shared--private routing without gradient surgery.\\
 MoE-TCR \citep{qu2026moetcr}
 & Expert mixtures for receptor--epitope prediction.
 & Experts are whole predictors under a sparse top-$k$ gate routed on the
 epitope; nothing is shared at the representation level.
-& Experts inside the interaction block, mixed densely, with a shared pool
-across relations.\\
+& Places experts inside each interaction block, mixed densely, with a globally
+shared pool across relations.\\
 \midrule
 \multicolumn{4}{@{}l}{\textit{Bearing on contribution 3: residue-level gated
 transfer}}\\
 Fusion-pMT \citep{ma2025fusionpmt}
-& The unpooled peptide--HLA interaction matrix, not a pooled score, is what
-the triple task should consume. \textbf{This insight is theirs.}
+& Reuses the unpooled peptide--HLA interaction matrix rather than a pooled
+score as input to the triple task.
 & Shared linear projection and full-parameter \PHT{} fine-tuning overwrite the
 \PH{} backbone (binary--ternary conflict); no independent \PT{} branch.
-& An independently supervised \PT{} branch injected per residue; all three
-supervisions remain active; both transfer paths stay differentiable.\\
+& Adds an independently supervised \PT{} branch injected per residue under an
+HLA-conditioned gate; keeps all three supervisions active and both transfer
+paths differentiable.\\
 \citet{niu2025attention}
 & Transfer of a pretrained peptide--HLA encoder into a recognition model.
 & Its differential objective compares two samples within one task, and it has
 no peptide--TCR branch.
-& Our coupling is across the three outputs of one sample; the two are
-complementary and we do not replace theirs.\\
+& Couples three task outputs on the same sample, providing cross-task
+consistency complementary to within-task differential ranking.\\
 StriMap \citep{cao2026strimap}
 & Gated fusion of a pretrained pHLA representation with a task representation;
 residue-level interaction modelling.
 & The pHLA predictor is frozen, so information flows one way and the pair task
 cannot benefit from triple supervision.
-& Binary interaction modules stay trainable under triple gradients. Our gate
-mixes a \emph{different relation's} representation rather than two
-representations of the same entity.\\
+& Keeps binary interaction modules trainable under triple gradients; gates
+transfer of a \emph{distinct relation's} (\PT{}) representation per residue
+conditioned on HLA.\\
 \midrule
 \multicolumn{4}{@{}l}{\textit{Bearing on contribution 4: directional
 consistency}}\\
 HMCN \citep{wehrmann2018hmcn}
-& The squared-hinge violation penalty. \textbf{This form is theirs.}
-& Symmetric in gradient: both operands move when it fires, and the label never
-enters the penalty.
-& The label designates one operand as the reference and a stop-gradient freezes
-it, so only the supported output moves.\\
+& Squared-hinge hierarchical violation penalty.
+& Symmetric in gradient: both operands move when it fires, and ground-truth
+labels do not enter the penalty.
+& Label-aware masking with stop-gradient on the reliable reference so only the
+head supported by its own label is updated.\\
 C-HMCNN \citep{giunchiglia2020chmcnn}
-& Label-aware gradient routing: the label masks candidates inside a maximum.
-& Consistency is architectural, and the direction is fixed by a taxonomy edge,
-one direction per edge for every sample.
-& Soft penalty with no hard projection, stop-gradient instead of candidate
-masking, and a direction chosen per sample from the observed label pattern.\\
+& Label-aware gradient routing inside a hard hierarchical constraint layer.
+& Enforces consistency architecturally with a fixed implication direction per
+taxonomy edge across all samples.
+& Soft squared-hinge prior without hard projection, explicit stop-gradient
+control, and per-sample update directions chosen by the observed label pattern.\\
 \botrule
 \end{tabular*}
 \begin{tablenotes}%
-\item StriMap additionally uses paired receptor $\alpha$/$\beta$ chains and
-predicted structures, which we do not; we therefore make no claim of more
-complete molecular modelling.
+\item StriMap additionally incorporates paired receptor $\alpha$/$\beta$ chains
+and predicted 3D structures, whereas \method{} operates directly from
+single-chain CDR3$\beta$ sequences without structural inputs.
 \end{tablenotes}
 \end{table*}
 
@@ -615,123 +618,68 @@ building block of PLE, adds exactly what MMoE lacks: a shared expert module
 whose parameters every task updates, plus a task-exclusive module per task,
 fused by a dense per-task gate, introduced to counter the ``seesaw
 phenomenon'' in which gains on one task come at another's expense
-\citep{tang2020ple}. \textbf{The sharing topology we use is theirs.} A pool of
-shared experts beside branch-private experts, mixed by a dense per-task softmax
-gate, is CGC's design, and the number of experts in each module is a tuned
-hyper-parameter in that scheme, so our two-plus-two configuration is a setting
-within it rather than a departure from it. Our question is a different one. CGC
-posits the shared/specific decomposition as a general remedy for competing
-tasks; we ask whether peptide binding across three relations actually has that
-structure, where in a binding model the decomposition has to sit for relations
-with unequal input scopes to use it, and whether the resulting allocation can
-be read off and shown to behave as the biology predicts. Those are questions
-about this problem, not about the mechanism, and
-Section~\ref{sec:method:moe} answers them. What we change is the carrier of that
-topology and what the gate reads. In MMoE and CGC/PLE every task consumes the
-same input representation for a given sample, the experts are multilayer
-perceptrons over a flat pooled vector, and the mixture output goes to a task
-tower or to another extraction layer of the same kind; the gate is a linear
-function of that shared input, or in PLE's upper levels of the task's own
-previous fusion output. Our three branches instead read different entity
-compositions, so the shared experts are updated by branches that do not see the
-same operands; the experts are position-wise and their output keeps the peptide
-residue axis, flowing into further interaction computation before any pooling;
-and the gate is conditioned on a summary of the interaction between the two
-sequences being bound, rather than on raw input features.
+\citep{tang2020ple}. \method{} builds directly on this shared-plus-private
+dense gating paradigm (using two globally shared and two branch-private experts
+per relation), and adapts its carrier, input scope and conditioning to
+three-relation immune binding (Section~\ref{sec:method:moe}). Whereas MMoE and
+CGC/PLE apply MLP experts to a flat pooled vector derived from a single common
+input representation and route with raw input features (or previous task fusion
+outputs), our three branches operate on different entity compositions, apply
+position-wise experts along the peptide residue axis inside each interaction
+block so the transformed sequence continues into downstream ternary
+cross-attention, and condition each router on a summary of the current
+relation's interaction.
 
-The first of those three needs one clarification, because PLE is also evaluated
-on tasks with a heterogeneous sample space, in which a user must click an
-impression before a share or a conversion can be observed
-\citep{tang2020ple}. That heterogeneity sits in the \emph{label} space and is
-nested: every task reads the same user--item features, and the tasks differ in
-which samples carry a label at all. Ours sits in the \emph{input} space and is
-not nested --- the \PH{} branch never receives a receptor and the \PT{} branch
-never receives an allele --- so a shared expert is updated by gradients
-computed from representations built over different entities, not from the same
-representation under different label coverage. Whether a shared expert pool
-stays useful under that condition does not follow from the recommendation
-results, and it is one of the things Section~\ref{sec:results:ablation} tests.
-We should be careful with the second of the three: placing a mixture in the feed-forward sublayer of an
-attention block is standard in the sparse-expert transformer line cited above,
-so what is particular here is its combination with a shared/private split and
-a relation-conditioned gate, not per-position experts as such. Our setting also
-takes the multi-task motivation and not the scaling one: the experts are small,
-the mixture is dense, and the purpose is to separate relation-general from
-relation-specific interaction chemistry rather than to add capacity cheaply.
-In our own domain the closest
-use of this machinery is NeoMUST, which places a customized gate control layer
---- one shared expert and two task-exclusive experts --- over two peptide--MHC
-tasks, presentation classification and affinity regression, and adds
-uncertainty-based task weighting and conflict-averse gradient descent
-\citep{ma2024neomust}. Its two tasks nonetheless read the same input pair, so
-its machinery is never asked to share capacity between relations with
-\emph{different} input scopes, which is the harder case here; we also apply no
-gradient surgery, and therefore make no claim to handle gradient conflict
-better than it does.
-
-Taken together, these two lines locate what is open. Expert mixtures have been
-used in this domain at the level of whole predictors routed by epitope
-\citep{qu2026moetcr} and over two peptide--MHC objectives on a shared input
-pair \citep{ma2024neomust}, and the shared-plus-private topology itself is
-settled \citep{tang2020ple}. What has not been done, to our knowledge, is to
-place a shared-plus-private expert mixture inside the residue-level binding
-interaction itself and let it serve presentation, recognition and the triple
-relation at once, which requires the relations to share capacity despite
-reading different entities. That is the gap this work addresses, and we
-deliberately state it as a gap in \emph{application and placement} rather than
-in mechanism. We also inherit the diagnostic rather than
-invent it: MMoE reports the softmax gate distribution of each task over the
-experts and reads off from it how the model balances shared against
-non-shared parameters, and PLE reports the mean and standard deviation of every
-gate's expert weights over the test data, concluding that its shared experts
-exert the larger influence \citep{ma2018mmoe, tang2020ple}. Inspecting per-task
-gate mass is therefore established practice. What we add is only its reduction
-to one reported scalar per branch, the shared fraction of
-Section~\ref{sec:method:moe}, tracked over training and across evaluation sets.
-
-Closest to our placement,
-expert layers have been applied to TCR specificity prediction
-\citep{qu2026moetcr}, but there the experts are whole pan-specific predictors
-selected by a sparse top-$k$ gate conditioned on the epitope. We instead place
-the mixture inside each binding-interaction block, on residue-resolved
-representations, combine all experts densely, and share part of the expert pool
-across relations.
+This first distinction is particularly important in comparison with PLE's
+heterogeneous sample-space setting \citep{tang2020ple}, where tasks still read
+the same user--item features and differ only in nested label coverage. In
+immune binding, heterogeneity sits in the \emph{input} space and is
+non-nested---the \PH{} branch never sees a TCR and the \PT{} branch never sees
+an HLA allele---so shared experts are jointly updated from representations
+built over distinct molecular partners. Combining position-wise feed-forward
+experts (as in transformer MoE layers) with a dense shared--private split and
+relation-conditioned routing shifts the goal from sparse scaling to separating
+relation-general from relation-specific binding chemistry. In our domain,
+NeoMUST applies customized gate control (one shared and two task-exclusive
+experts) with uncertainty weighting and conflict-averse gradient descent to two
+peptide--MHC tasks over the same input pair \citep{ma2024neomust}, while
+MoE-TCR routes whole pan-specific TCR--epitope predictors via a sparse top-$k$
+epitope gate without representation-level sharing \citep{qu2026moetcr}. Neither
+places a shared--private expert mixture inside the residue-level interaction
+block to serve presentation, recognition and ternary binding simultaneously
+across unequal input scopes. Following established gate-weight diagnostic
+practice in MMoE and PLE \citep{ma2018mmoe, tang2020ple}, we summarise each
+branch's routing behaviour through its shared gate mass $\alpha_r$
+(Section~\ref{sec:method:moe}) and track it across training and evaluation
+splits.
 
 \subsection{Consistency and logical constraints in multi-task
 prediction}\label{sec:related:consistency}
 
-Our fourth contribution belongs to a line of work that injects known relations
-between outputs into the loss rather than into the architecture, and two
-hierarchical classifiers in that line are close enough that we must state the
-difference precisely. Constraint- and logic-based regularisers penalise output
-combinations that violate a stated rule by relaxing the rule into a
-differentiable surrogate \citep{xu2018semantic, hu2016harnessing}, and
-hierarchical classification enforces ordering between a label and its ancestors
-\citep{deng2014large}. HMCN supplies the functional form we use: a squared
-hinge $\lambda\max\{0, \hat y_{\mathrm{child}} - \hat y_{\mathrm{parent}}\}^2$
-penalising a child score that exceeds its parent's \citep{wehrmann2018hmcn}. We
-claim no credit for that form. Its penalty is, however, symmetric in gradient:
-when it fires, the child is pushed down and the parent pushed up by equal
-amounts, and the ground-truth label enters only through the classification
-losses, never through the penalty itself. C-HMCNN is closer still, because it
-does make the coupling label-aware: its loss multiplies predictions by their
-binary labels inside a maximum, so the label chooses which outputs are eligible
-to receive gradient and the maximum selects the recipient among them, while a
-max-constraint module enforces hierarchy consistency architecturally
-\citep{giunchiglia2020chmcnn}.
+Our fourth contribution relates to loss-level output regularisation and
+hierarchical classification. Constraint- and logic-based regularisers relax
+known output rules into differentiable penalties \citep{xu2018semantic,
+hu2016harnessing}, while hierarchical classifiers enforce ordering between
+child and ancestor labels \citep{deng2014large}. In particular, HMCN introduces
+a squared-hinge violation penalty
+$\lambda\max\{0, \hat y_{\mathrm{child}} - \hat y_{\mathrm{parent}}\}^2$
+penalising a child score that exceeds its parent's \citep{wehrmann2018hmcn}.
+However, its penalty is symmetric in gradient---pushing the child down and the
+parent up equally whenever it fires---and ground-truth labels enter only
+through the classification losses. C-HMCNN extends this with label-aware
+gradient routing inside a max-constraint architecture that enforces hierarchy
+consistency by construction \citep{giunchiglia2020chmcnn}.
 
-Our rule differs from both on three specific points, and on nothing else.
-First, in form: we add soft squared hinges to the objective and enforce no hard
-constraint, where C-HMCNN's consistency is architectural and its label
-awareness sits inside a likelihood. Second, in the mechanism of gradient
-control: C-HMCNN masks a candidate set by multiplying by the label, whereas we
-apply an explicit stop-gradient to the operand the label designates as the
-reference, which keeps that operand in the forward value while freezing it as a
-target. Third, and most importantly, in what fixes the direction: both HMCN and
-C-HMCNN couple outputs along a taxonomy given in advance, in which each edge
-carries one implication direction for every sample, whereas our four terms
-couple three task heads with the direction chosen per sample by the observed
-label pattern. That last point is the one we defend as ours.
+Building on the squared-hinge formulation, our directional consistency
+objective differs from HMCN and C-HMCNN in three respects. First, rather than
+imposing an architectural hard projection as in C-HMCNN, we use soft squared
+hinges as a training prior so separately calibrated heads are not
+over-constrained. Second, instead of label-masked candidate selection inside a
+likelihood, we apply an explicit stop-gradient to the label-designated
+reference, preserving its forward value while freezing it as a target. Third,
+whereas HMCN and C-HMCNN couple outputs along a fixed taxonomy edge with one
+direction for every sample, our four terms dynamically invert the update
+direction per sample according to the observed triple label class.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 \section{Materials and methods}\label{sec:method}
@@ -750,10 +698,15 @@ then let the peptide attend to its partner and pass the result through a gated
 mixture of shared and branch-private experts
 (Section~\ref{sec:method:moe}). The triple block additionally receives the
 unpooled \PT{} representation through a per-residue, HLA-conditioned gate
-(Section~\ref{sec:method:fusion}). Three attention-pooling heads produce the
-three logits, which are coupled during training by four label-aware
-directional hinges (Section~\ref{sec:method:consistency}) within the overall
-objective of Section~\ref{sec:method:loss}. Sections
+(Section~\ref{sec:method:fusion}). Three masked attention-pooling layers
+(two-layer $\tanh$ scorers of inner width $128$) reduce each relation's
+post-expert residue sequence to a $\dmodel$-dimensional vector, and three
+two-layer GELU classifiers (inner width $128$, dropout $0.1$) produce the three
+logits, which are coupled during training by four label-aware directional
+hinges (Section~\ref{sec:method:consistency}). During optimisation, each
+relation's active sequence encoders are additionally regularised with
+encoder-targeted Fast Gradient Method (FGM) adversarial perturbations within
+the overall objective of Section~\ref{sec:method:loss}. Sections
 \ref{sec:method:data}--\ref{sec:method:impl} give the data protocol and the
 implementation settings.
 
@@ -887,10 +840,11 @@ which the peptide is always the query, so that the output keeps the peptide
 residue axis. With query $Q$, key/value $K$ and the key padding mask applied
 inside the attention,
 \begin{equation}
-U_r \;=\; Q \;+\; \mathrm{Drop}\!\left(\MHA\!\left(\LN(Q),\,\LN(K),\,\LN(K)\right)\right),
+U_r \;=\; Q \;+\; \mathrm{Drop}\!\left(\MHA\!\left(\LN_Q(Q),\,\LN_K(K),\,\LN_K(K)\right)\right),
 \label{eq:attn}
 \end{equation}
-where $\LN$ is layer normalisation, the residual is taken on the
+where $\LN_Q$ and $\LN_K$ are separate query and key layer normalisations
+applied after zeroing padding positions, the residual is taken on the
 un-normalised query, and padding positions of the output are set to zero. For
 $r=\PHm$ we set $Q=H_P,\,K=H_H$ and for $r=\PTm$ we set $Q=H_P,\,K=H_T$; the
 triple case is given in Section~\ref{sec:method:fusion}. Unlike a standard
@@ -971,13 +925,13 @@ cost more than removing an equivalent amount of undifferentiated capacity.
 Section~\ref{sec:results:routing} reports $\alpha_r$ with the gate entropy and
 Section~\ref{sec:results:ablation} reports those removals.
 
-Two qualifications keep the claim honest. Inspecting per-task gate mass over
-shared and private experts is established practice in the multi-task expert
-literature (Section~\ref{sec:related:moe}), so Eq.~\eqref{eq:alpha} is a
-convenient scalar summary of a known diagnostic rather than a new form of
-analysis; and $\alpha_r$ reports which transformation the gate selected, not a
-biological contribution share. We also make no efficiency claim against sparse
-expert layers, because our mixture is dense and evaluates every expert.
+Following established gate-weight analysis in multi-task expert networks
+(Section~\ref{sec:related:moe}), Eq.~\eqref{eq:alpha} summarises how each
+branch allocates capacity between shared and private experts. We interpret
+$\alpha_r$ strictly as a learned routing weight rather than a direct biological
+contribution ratio, and note that because the mixture is dense and evaluates
+all four experts, its purpose is representation separation rather than sparse
+computational acceleration.
 
 \subsection{HLA-conditioned residue-level \PT{}$\rightarrow$\PHT{}
 transfer}\label{sec:method:fusion}
@@ -1098,6 +1052,39 @@ therefore requires a coupling that is both \emph{label-aware} (active only on
 the label classes that license it) and \emph{directional} (moving only the head
 whose own binary label agrees with the correction).
 
+\paragraph{Biological basis of the four directional couplings.}
+The directional rules reflect the physical two-checkpoint cascade of T-cell
+antigen recognition \citep{rudolph2006structural}. Productive \PHT{} binding on
+the cell surface requires two necessary molecular events: first, the peptide
+must anchor inside the class-I HLA groove and be displayed on the cell surface
+(\PH{} presentation); second, the TCR CDR3$\beta$ loop must achieve chemical
+and electrostatic complementarity with the solvent-exposed central residues of
+the displayed peptide (\PT{} recognition). Failure at either checkpoint blocks
+complex formation regardless of the other: an unpresented peptide cannot be
+engaged by a TCR in that allele's context (\texttt{000} and \texttt{010}), and
+a stably presented peptide---such as the vast repertoire of self-peptides
+tolerated by a given TCR---fails to trigger ternary binding without receptor
+complementarity (\texttt{000} and \texttt{100}). Conversely, an experimentally
+verified functional ternary complex (\texttt{111}) provides direct physical
+evidence that both molecular interfaces succeeded in vivo, so any binary head
+scoring well below the ternary head on a \texttt{111} sample is
+under-estimating a prerequisite interaction. Crucially, the two checkpoints are
+biologically asymmetric: \PH{} presentation is strictly determined by the
+specific allele $h$, whereas TCR recognition is MHC-restricted and
+conformation-dependent, reading a peptide core sculpted by the presenting
+groove alongside the HLA $\alpha$-helices \citep{rudolph2006structural}. This
+asymmetry explains both our selective class masking and our soft, asymmetric
+parameterisation: on a \texttt{010} sample, an incompatible HLA groove prevents
+ternary formation without falsifying the TCR's intrinsic recognition capacity
+for the peptide under a permissive allele (so $\mathcal{L}_{\mathrm{T}}$ is
+masked off); on a \texttt{100} sample, lack of TCR recognition prevents ternary
+formation without falsifying HLA groove binding (so $\mathcal{L}_{\mathrm{H}}$
+is masked off); and because \PT{} evaluates recognition across HLA backgrounds
+whereas \PH{} and \PHT{} share the same conditioning allele, coupling
+\PT{}--\PHT{} with a soft margin ($m=0.05$) and a gentler weight
+($\lambda_{\mathrm{T}}=0.03<\lambda_{\mathrm{H}}=0.05$) respects MHC
+restriction while enforcing both biological checkpoints.
+
 \paragraph{Advantages over a hard probability hierarchy.}
 An intuitive alternative is to impose $\hat y_{\PHTm}\le\min(\hat y_{\PHm},
 \hat y_{\PTm})$ as a hard architectural constraint or post-hoc projection (as
@@ -1147,15 +1134,28 @@ where each expectation is averaged within its own class group and contributes
 zero when the group is empty in a batch. Only rows with all three labels
 observed enter these terms.
 
-\paragraph{Why the direction is safe.}
+\paragraph{Why the direction is safe, and why both \PH{}--\PHT{} and
+\PT{}--\PHT{} couplings are retained.}
 Each term's active output is one whose own supervision points the same way, as
 Table~\ref{tab:consistency} sets out. On a \texttt{111} row the triple is
 positive, so both terms raise a lagging pair probability and never depress the
 correct triple score. On a \texttt{000} row the triple is negative, so both
 terms lower an over-confident triple score and never raise the correct negative
-pair scores. On \texttt{100} the presentation coupling is inactive, because
-presentation is positive while the triple is not, and only the recognition
-coupling fires to lower the triple score; \texttt{010} is the mirror case.
+pair scores. On \texttt{100} (presented but unrecognised) the presentation
+coupling is inactive because presentation is positive while the triple is not,
+and only the recognition coupling $\mathcal{L}_{\mathrm{T}}$ fires to lower the
+triple score; \texttt{010} (recognised in isolation under an incompatible
+allele) is the mirror case, where $\mathcal{L}_{\mathrm{T}}$ is masked off so
+that an incompatible HLA allele never depresses a valid \PT{} score and only
+$\mathcal{L}_{\mathrm{H}}$ lowers the triple score. Retaining
+$\mathcal{L}_{\mathrm{T}}$ alongside $\mathcal{L}_{\mathrm{H}}$ is essential
+because \texttt{100} hard negatives are rejected specifically by the
+recognition branch; at the same time, because $\hat y_{\PTm}(p,t)$ is
+unconditioned on HLA whereas $\hat y_{\PHTm}(p,h,t)$ conditions on the full
+triple, using a soft tolerance margin ($m=0.05$), a gentler weight
+($\lambda_{\mathrm{T}}=0.03<\lambda_{\mathrm{H}}=0.05$) and one-way
+stop-gradient lets $\mathcal{L}_{\mathrm{T}}$ align \PT{} and \PHT{} on
+licensed classes without over-constraining MHC-restricted positives.
 
 \begin{table}[!t]
 \caption{Which directional term is active on which label class, and which
@@ -1195,41 +1195,45 @@ feeding regulated ternary gradients back to \PT{}; and
 with the biological event semantics so that cross-head contradictions are
 penalised during training without imposing a brittle hard hierarchy.
 
-\paragraph{Technical advantage, and what is not claimed.}
-Because the reliable operand is detached, no term asks an output to move
-against its own label, and because $\phi$ is a squared hinge with tolerance
-$m$, the coupling acts as a soft training prior rather than an enforced
-inequality. We claim accordingly that the objective reduces the \emph{measured}
-violation rate under the stated label semantics
-(Section~\ref{sec:results:consistency}), and not that thresholded binary
-predictions satisfy a strict logical hierarchy: the stop-gradient does not
-remove gradient conflict on shared parameters, the detached head is not frozen,
-and nothing forces all three tasks to improve together. The premise that a hard
-hierarchy is the worse choice is tested directly---both as a training
-constraint and as a post-hoc projection---in the second block of
-Table~\ref{tab:ablation2}, alongside a label-agnostic variant (removing class
-masking) and a symmetric-hinge variant (removing stop-gradient).
+\paragraph{Optimisation properties and scope.}
+Because the reliable operand is detached, no term pulls an output against its
+own supervision, and because $\phi$ is a squared hinge with tolerance margin
+$m$, the coupling acts as a soft training prior rather than a hard thresholded
+inequality. Accordingly, we evaluate its effect through the \emph{measured}
+violation rate alongside ranking and calibration metrics
+(Section~\ref{sec:results:consistency}), noting that the stop-gradient freezes
+only the probability operand rather than the underlying branch. The advantage
+of this soft directional design over a hard probability hierarchy is tested
+directly---both as a training constraint and as a post-hoc projection---in the
+second block of Table~\ref{tab:ablation2}, alongside a label-agnostic variant
+(removing class masking) and a symmetric-hinge variant (removing
+stop-gradient).
 
 \subsection{Training objective}\label{sec:method:loss}
 
-The objective sums per-task supervision, auxiliary supervision available only
-on triple rows, the two consistency terms under a delayed ramp, and an optional
-routing regulariser. Let $\mathrm{BCE}_r$ be binary cross-entropy over the rows
-of the current batch with a valid label for relation $r$, computed as a plain
-mean with no class re-weighting, and let masked labels never act as negatives.
-For a triple batch at epoch $e$,
+The clean objective sums per-task supervision, auxiliary supervision available
+only on triple rows, the two consistency terms under a delayed ramp, and an
+optional routing regulariser. Let $\mathrm{BCE}_r$ be binary cross-entropy over
+the rows of the current batch with a valid label for relation $r$, computed as
+a plain mean with no class re-weighting, and let masked labels never act as
+negatives. For a pair batch $r\in\{\PHm,\PTm\}$, the clean task loss is
+\begin{equation}
+\mathcal{L}_r(\theta) \;=\; w_r\,\mathrm{BCE}_r \;+\;
+\lambda_{\mathrm{bal}}\mathcal{L}_{\mathrm{bal},r},
+\label{eq:pair-loss}
+\end{equation}
+and for a triple batch ($r=\PHTm$) at epoch $e$,
 \begin{equation}
 \begin{aligned}
-\mathcal{L} \;=\;{} & \sum_{r} w_r\,\mathrm{BCE}_r
+\mathcal{L}_{\PHTm}(\theta) \;=\;{} & w_{\PHTm}\,\mathrm{BCE}_{\PHTm}
 \;+\;\lambda^{\mathrm{aux}}_{\PHm}\mathrm{BCE}_{\PHm}
 \;+\;\lambda^{\mathrm{aux}}_{\PTm}\mathrm{BCE}_{\PTm}\\
 &+\;\gamma(e)\left(\lambda_{\mathrm{H}}\mathcal{L}_{\mathrm{H}}
 +\lambda_{\mathrm{T}}\mathcal{L}_{\mathrm{T}}\right)
-\;+\;\lambda_{\mathrm{bal}}\mathcal{L}_{\mathrm{bal}},
+\;+\;\lambda_{\mathrm{bal}}\mathcal{L}_{\mathrm{bal},\PHTm}.
 \end{aligned}
 \label{eq:total}
 \end{equation}
-where the auxiliary and consistency terms are present only for triple batches.
 The auxiliary terms use the \PH{} and \PT{} columns that triple training rows
 carry, so they are projected binary supervision on triple rows rather than
 additional native data; Section~\ref{sec:method:data} describes the audit that
@@ -1242,49 +1246,99 @@ keeps this projection from leaking into the binary held-out sets. The ramp
 holds the consistency terms at zero for the first $E_{\mathrm{warm}}$ epochs
 and reaches full weight after a further $E_{\mathrm{ramp}}$, so the heads
 become mutually coherent only once they are individually meaningful. The
-routing regulariser $\mathcal{L}_{\mathrm{bal}}=\sum_j(\bar g_{r,j}-\tfrac14)^2$
-pulls the batch-mean gate of the current task's router toward uniform. We set
-$\lambda_{\mathrm{bal}}=0$ in all reported configurations, so routing
-uniformity is \emph{not} an active mechanism behind our results, and we report
-the gate statistics in Section~\ref{sec:results:routing} as a diagnostic only.
-Table~\ref{tab:hparams} in Appendix~\ref{sec:app:impl} lists all weights.
+routing regulariser $\mathcal{L}_{\mathrm{bal},r}=\sum_j(\bar g_{r,j}-\tfrac14)^2$
+pulls the batch-mean gate of the current task's router toward uniform (applied
+once to the native relation $r$, without duplicating pair routing penalties on
+triple batches). We set $\lambda_{\mathrm{bal}}=0$ in all reported
+configurations, so routing uniformity is \emph{not} an active mechanism behind
+our results, and we report the gate statistics in
+Section~\ref{sec:results:routing} as a diagnostic only.
+
+\paragraph{Encoder-targeted FGM adversarial training.}
+To improve robustness under unseen-entity shifts without reintroducing the
+frozen language models into the training graph, each relation applies
+module-targeted Fast Gradient Method (FGM) parameter perturbations exclusively
+to the trainable sequence encoders active for that relation:
+$\mathcal{M}_{\PHm}=\{\text{peptide},\text{HLA}\}$,
+$\mathcal{M}_{\PTm}=\{\text{peptide},\text{TCR}\}$ and
+$\mathcal{M}_{\PHTm}=\{\text{peptide},\text{HLA},\text{TCR}\}$. After
+back-propagating the clean objective $\mathcal{L}_r(\theta)$ on batch $B_r$,
+every trainable parameter $W\in\mathcal{M}_r$ with a finite non-zero gradient
+$g_W=\nabla_W\mathcal{L}_r(\theta)$ is perturbed in place along its
+$L_2$-normalised gradient direction,
+\begin{equation}
+\Delta_W \;=\; \epsilon_r\,\frac{g_W}{\|g_W\|_2},
+\label{eq:fgm-perturb}
+\end{equation}
+and the full task objective of Eqs.~\eqref{eq:pair-loss}--\eqref{eq:total}
+(including auxiliary and consistency terms when $r=\PHTm$) is re-evaluated on
+the perturbed encoder weights $\theta+\Delta_r$. Clean and adversarial losses
+are combined with a normalised linear warm-up schedule,
+\begin{equation}
+\mathcal{L}_r^{\mathrm{FGM}}(\theta) \;=\;
+\frac{\mathcal{L}_r(\theta) + w_r^{\mathrm{adv}}(e)\,\mathcal{L}_r(\theta+\Delta_r)}
+{1 + w_r^{\mathrm{adv}}(e)},
+\qquad
+w_r^{\mathrm{adv}}(e) \;=\; w_r^{\mathrm{adv}}\,
+\min\!\left(\frac{\max(e,0)}{E_{\mathrm{adv}}},\,1\right),
+\label{eq:fgm-loss}
+\end{equation}
+and the original encoder weights are restored immediately after the adversarial
+backward pass. Because each task's perturbation $\Delta_r$ must reflect only
+that task's clean gradient, gradients are zeroed before each relation in joint
+mode and accumulated into a separate buffer across the three relations before
+the shared optimiser step (Algorithm~\ref{alg:train}). Table~\ref{tab:hparams}
+in Appendix~\ref{sec:app:impl} lists all weights and FGM settings.
 
 \begin{algorithm}[!t]
-\caption{One \method{} optimisation step in joint mode.}\label{alg:train}
+\caption{One \method{} optimisation step in joint mode with encoder-targeted FGM.}\label{alg:train}
 \begin{algorithmic}[1]
 \Require batches $B_{\PHm},B_{\PTm},B_{\PHTm}$; epoch $e$; temperature
-$\tau(e)$; ramp $\gamma(e)$
+$\tau(e)$; ramp $\gamma(e)$; FGM radii $\epsilon_r$ and weights $w_r^{\mathrm{adv}}(e)$
 \Ensure updated downstream parameters $\theta$
-\State \texttt{zero\_grad}($\theta$)
+\State $G_{\mathrm{acc}} \gets \emptyset$ \Comment{per-parameter gradient buffer}
 \For{$r \in (\PHm,\PTm,\PHTm)$}
+  \State \texttt{zero\_grad}($\theta$) \Comment{isolate task $r$'s gradient for FGM}
   \State $O \gets \mathrm{forward}(B_r, \tau(e))$
          \Comment{all three logits when $r=\PHTm$}
-  \State $\mathcal{L}_r \gets$ Eq.~\eqref{eq:total} on $O$, $\gamma(e)$
+  \State $\mathcal{L}_r \gets$ Eq.~\eqref{eq:pair-loss} or Eq.~\eqref{eq:total} on $O$, $\gamma(e)$
   \State \textbf{abort} if $\mathcal{L}_r$ is not finite
-  \State $\mathcal{L}_r.\mathrm{backward}()$ \Comment{gradients accumulate}
+  \State $\bigl(\mathcal{L}_r / (1 + w_r^{\mathrm{adv}}(e))\bigr).\mathrm{backward}()$
+  \If{$w_r^{\mathrm{adv}}(e) > 0$}
+    \State perturb $W \gets W + \epsilon_r\, g_W / \|g_W\|_2$ for all $W \in \mathcal{M}_r$
+    \State $O^{\mathrm{adv}} \gets \mathrm{forward}(B_r, \tau(e))$
+    \State $\mathcal{L}_r^{\mathrm{adv}} \gets$ Eq.~\eqref{eq:pair-loss} or Eq.~\eqref{eq:total} on $O^{\mathrm{adv}}$, $\gamma(e)$
+    \State \textbf{abort} if $\mathcal{L}_r^{\mathrm{adv}}$ is not finite
+    \State $\bigl(w_r^{\mathrm{adv}}(e)\,\mathcal{L}_r^{\mathrm{adv}} / (1 + w_r^{\mathrm{adv}}(e))\bigr).\mathrm{backward}()$
+    \State restore original parameters of $\mathcal{M}_r$
+  \EndIf
+  \State $G_{\mathrm{acc}} \gets G_{\mathrm{acc}} + \nabla_\theta$
 \EndFor
-\State clip $\|\nabla_\theta\|_2$ to $1.0$; one AdamW step; advance schedule
+\State $\nabla_\theta \gets G_{\mathrm{acc}}$; clip $\|\nabla_\theta\|_2$ to $1.0$; one AdamW step; advance schedule
 \end{algorithmic}
 \end{algorithm}
 
-Two training modes realise Eq.~\eqref{eq:total} at different granularities, and
-we report them separately because they weight the tasks differently. In
-\textbf{joint} mode (Algorithm~\ref{alg:train}) one microbatch of each task is
-forwarded and back-propagated before a single optimiser step, so the three
-tasks receive equal numbers of updates and the shorter datasets are recycled
-within an epoch. In \textbf{sequential} mode each round makes one full pass over
-\PH{}, then \PT{}, then \PHT{}, with an optimiser step per batch, so update
+Two training modes realise Eqs.~\eqref{eq:pair-loss}--\eqref{eq:fgm-loss} at
+different granularities, and we report them separately because they weight the
+tasks differently. In \textbf{joint} mode (Algorithm~\ref{alg:train}) one
+microbatch of each task undergoes clean and FGM adversarial back-propagation
+before a single combined optimiser step, with $\max_r\lceil N_r/B\rceil$ steps
+per epoch so the three tasks receive equal numbers of updates and the shorter
+datasets are recycled within an epoch. In \textbf{sequential} mode each round
+makes one full pass over \PH{}, then \PT{}, then \PHT{}, with an optimiser
+step per batch (each with its own clean and FGM adversarial pass), so update
 counts follow the natural dataset sizes and the triple task is always last in a
 round. The second arrangement is the more realistic use of the available data
 but carries a recency bias toward the task seen last, which we flag when
 comparing the two in Section~\ref{sec:results:modes}. Validation and early
 stopping occur only after all three tasks have been visited.
 
-A single forward pass yields all three logits on triple batches, which is what
-makes Eq.~\eqref{eq:total} computable without extra passes. The same pass
-therefore supplies the triple prediction, the two auxiliary predictions and the
-four consistency operands, so the auxiliary and consistency terms cost no
-additional encoder or interaction computation.
+Within either a clean pass or an adversarial pass, a single forward pass yields
+all three logits on triple batches, which is what makes Eq.~\eqref{eq:total}
+computable without extra passes for the auxiliary and consistency terms. The
+same pass therefore supplies the triple prediction, the two auxiliary
+predictions and the four consistency operands at no additional encoder or
+interaction cost beyond the clean/adversarial FGM pair.
 
 \subsection{Data and evaluation protocol}\label{sec:method:data}
 
@@ -1368,12 +1422,13 @@ We report threshold-free and threshold-dependent metrics separately, because
 the latter depend on a decision rule chosen on validation data. AUROC and AUPRC
 are threshold-free. Accuracy, MCC, F1, precision, recall, sensitivity and
 specificity use a per-task threshold selected on validation by maximising MCC
-and then frozen for all test and benchmark evaluation. We additionally report
-negative log-likelihood, Brier score and expected calibration error, since the
-consistency objective acts on probabilities and could in principle improve
-ordering while degrading calibration. Model selection during training uses the
-mean of the three task-wise validation scores, each defined as the arithmetic
-mean of AUROC and AUPRC.
+and then frozen for all test and benchmark evaluation. We additionally report negative log-likelihood, Brier score and 15-bin
+equal-frequency adaptive expected calibration error (evaluated at the standard
+0.5 probability boundary), since the consistency objective acts on probabilities
+and could in principle improve ordering while degrading calibration. Model
+selection during training uses the mean of the three task-wise validation
+scores, each defined as the arithmetic mean of AUROC and AUPRC, i.e.\
+$(\overline{\mathrm{AUROC}}_{\mathrm{val}} + \overline{\mathrm{AUPRC}}_{\mathrm{val}})/2$.
 
 \subsection{Implementation details}\label{sec:method:impl}
 
@@ -1392,7 +1447,10 @@ from 2.0 to 1.0 over the first five epochs and is then held at 1.0. The
 consistency ramp of Eq.~\eqref{eq:ramp} uses $E_{\mathrm{warm}}=3$ and
 $E_{\mathrm{ramp}}=5$, so the consistency terms are inactive for three epochs
 and reach full weight at epoch eight, while the auxiliary terms are active from
-the first epoch. Every configuration, including every ablation variant, is trained three times
+the first epoch. Encoder-targeted FGM uses perturbation radius
+$\epsilon_r=0.5$ and adversarial loss weight $w_r^{\mathrm{adv}}=0.25$ for all
+three relations, with linear warm-up $E_{\mathrm{adv}}=2$ epochs ($0.125$ in
+epoch one and $0.25$ from epoch two onward). Every configuration, including every ablation variant, is trained three times
 under seeds 42, 3407 and 2026, and all reported numbers are means over those
 three runs with their standard deviations; the two exceptions are the
 post-hoc rows marked in Tables~\ref{tab:ablation}
@@ -1663,9 +1721,9 @@ Section~\ref{sec:discussion} identifies as the sharpest question this corpus
 permits.
 \item The three single-relation rows cannot use the model-selection rule of
 Section~\ref{sec:method:data}, which averages the three task-wise means of
-validation AUROC and AUPRC
-values; they select on their own relation's validation AUPRC. All other rows
-use the AUROC/AUPRC rule, and no row changes the epoch budget or the
+validation AUROC and AUPRC; they select on their own relation's mean of
+validation AUROC and AUPRC. All other rows
+use the unchanged AUROC/AUPRC rule, and no row changes the epoch budget or the
 early-stopping criterion.
 \item The expert totals are stated explicitly for the all-shared and
 private-only rows, because moving capacity between the two modules without
@@ -1995,6 +2053,9 @@ Consistency weights $\lambda_{\mathrm{H}},\lambda_{\mathrm{T}}$ & 0.05, 0.03\\
 Consistency margin $m$              & 0.05\\
 Ramp $E_{\mathrm{warm}}$ / $E_{\mathrm{ramp}}$ & 3 / 5\\
 Balance weight $\lambda_{\mathrm{bal}}$ & 0.0\\
+FGM perturbation radius $\epsilon_{\PHm},\epsilon_{\PTm},\epsilon_{\PHTm}$ & 0.5, 0.5, 0.5\\
+FGM loss weights $w^{\mathrm{adv}}_{\PHm},w^{\mathrm{adv}}_{\PTm},w^{\mathrm{adv}}_{\PHTm}$ & 0.25, 0.25, 0.25\\
+FGM warm-up $E_{\mathrm{adv}}$      & 2 epochs\\
 \midrule
 \multicolumn{2}{@{}l}{\textit{Optimisation}}\\
 Optimiser / weight decay            & AdamW / 0.01\\

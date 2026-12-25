@@ -229,7 +229,7 @@ on a learned representation — the task's own previous fusion — so only the
 - No external predictor is wrapped by the code, so every baseline row needs work outside this stage. The repository holds only pMTnet and ERGO-II benchmark outputs from earlier work.
 - Single seed per invocation and no multi-seed runner, so the "mean ± s.d. over 42/3407/2026" that §4A now specifies for both ablation tables and `tab:hparams` requires either repeated manual runs or a seed runner of the kind Stage 1 has (`run_plm_stage1_seeds.py`). Until one exists this is the largest gap between what the draft promises and what the repository can produce.
 - Eleven ablation variants are **not implementable by configuration** (§4A lists each with its override point). They now carry contributions 1, 2 and 3 rather than only contribution 1, so weakening the claims instead of writing the switches is no longer an option that leaves a publishable paper.
-- The ablation tables assume a per-variant model-selection rule, because the single-relation rows cannot use the mean of task-wise AUROC/AUPR scores. Nothing in the code expresses that yet.
+- The ablation tables assume a per-variant model-selection rule, because the single-relation rows cannot use the mean of task-wise AUROC/AUPRC scores. Nothing in the code expresses that yet.
 
 ### Evaluation completeness
 - Strong: entity-level splits, ten unseen benchmarks, four-class behaviour, violation diagnostics, calibration metrics, routing and gate statistics, cold-entity audit.
@@ -370,7 +370,7 @@ protocol is to **screen every variant at one seed, then re-run at three seeds
 only the rows that reach the paper.** Constraints that must hold across rows or
 the tables stop being comparable: identical epoch budget, identical
 early-stopping criterion, and a stated model-selection rule per variant — the
-single-relation rows cannot use the mean of task-wise AUROC/AUPR scores and
+single-relation rows cannot use the mean of task-wise AUROC/AUPRC scores and
 select on their own relation instead.
 
 Free rows (no training): s_min, s_prod, hard min at inference.
