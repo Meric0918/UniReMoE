@@ -20,13 +20,31 @@ class StageFinalGatedPaths:
 
 
 @dataclass
-class StageFinalGatedSettings:
+class SampleGateSettings:
     sample_fusion_enabled: bool = True
     sample_constraint_enabled: bool = True
     sample_gate_hidden_dim: int = 128
     sample_fusion_init: float = 0.9
     constraint_gate_floor: float = 0.05
     constraint_gate_regularization: float = 1e-3
+
+    def validate_sample_gates(self):
+        for name in ('sample_fusion_enabled', 'sample_constraint_enabled'):
+            if not isinstance(getattr(self, name), bool):
+                raise ValueError(f'{name} must be boolean')
+        if (not isinstance(self.sample_gate_hidden_dim, int) or isinstance(self.sample_gate_hidden_dim, bool)
+                or self.sample_gate_hidden_dim < 1):
+            raise ValueError('sample_gate_hidden_dim must be a positive integer')
+        for name in ('sample_fusion_init', 'constraint_gate_floor'):
+            value = getattr(self, name)
+            if not math.isfinite(value) or not 0 < value < 1:
+                raise ValueError(f'{name} must be in (0, 1)')
+        if not math.isfinite(self.constraint_gate_regularization) or self.constraint_gate_regularization < 0:
+            raise ValueError('constraint_gate_regularization must be finite and nonnegative')
+
+
+@dataclass
+class StageFinalGatedSettings(SampleGateSettings):
     pt_fusion_enabled: bool = True
     fusion_hidden_dim: int = 128
     fusion_bias_init: float = -2.0
@@ -102,18 +120,7 @@ class StageFinalGatedConfig:
 
     def validate(self):
         m, s = self.model, self.stage_final_gated
-        for name in ('sample_fusion_enabled', 'sample_constraint_enabled'):
-            if not isinstance(getattr(s, name), bool):
-                raise ValueError(f'{name} must be boolean')
-        if (not isinstance(s.sample_gate_hidden_dim, int) or isinstance(s.sample_gate_hidden_dim, bool)
-                or s.sample_gate_hidden_dim < 1):
-            raise ValueError('sample_gate_hidden_dim must be a positive integer')
-        for name in ('sample_fusion_init', 'constraint_gate_floor'):
-            value = getattr(s, name)
-            if not math.isfinite(value) or not 0 < value < 1:
-                raise ValueError(f'{name} must be in (0, 1)')
-        if not math.isfinite(s.constraint_gate_regularization) or s.constraint_gate_regularization < 0:
-            raise ValueError('constraint_gate_regularization must be finite and nonnegative')
+        s.validate_sample_gates()
         if not isinstance(s.pt_fusion_enabled, bool):
             raise ValueError("pt_fusion_enabled must be boolean")
         if not isinstance(s.fusion_hidden_dim, int) or isinstance(s.fusion_hidden_dim, bool) or s.fusion_hidden_dim < 1:

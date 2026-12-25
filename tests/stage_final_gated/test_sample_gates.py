@@ -68,7 +68,8 @@ class SampleGateTests(unittest.TestCase):
     def test_both_disabled_exact_original_final_equivalence(self):
         self.s.sample_fusion_enabled = self.s.sample_constraint_enabled = False
         model = StageFinalGatedBindingModel(self.config).eval()
-        old_config = SimpleNamespace(model=self.config.model, stage_MOE=self.s, stage_MOE_PT=self.s, stage_final=self.s)
+        old_config = SimpleNamespace(model=self.config.model, stage_MOE=self.s, stage_MOE_PT=self.s,
+                                     stage_final=self.s, ph_only_triplets=False)
         old = StageFinalBindingModel(old_config).eval()
         old.load_state_dict({k: v for k, v in model.state_dict().items() if not k.startswith('sample_')})
         for fusion_enabled in (True, False):

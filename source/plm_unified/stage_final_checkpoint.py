@@ -25,6 +25,7 @@ def training_contract(config, data_fingerprint, cache_fingerprints):
     for name in ('device', 'num_workers', 'eval_batch_size', 'log_every_steps', 'cache_batch_size', 'cache_shard_size'):
         settings.pop(name)
     return {'model': model_contract(config), 'training': settings,
+            'selection_metric': 'mean_task_auroc_aupr',
             'data_fingerprint': data_fingerprint, 'cache_fingerprints': cache_fingerprints}
 
 
@@ -68,8 +69,22 @@ def validate_checkpoint(checkpoint, *, config=None, role=None):
         raise ValueError('Incomplete stage_final checkpoint')
     if config and checkpoint['model_contract'] != model_contract(config):
         raise ValueError('Checkpoint model configuration mismatch')
-    if set(checkpoint['thresholds']) != {'ph', 'pt', 'pht'}:
-        raise ValueError('Checkpoint requires all three validation thresholds')
+    expected_tasks = {'ph', 'pt', 'pht'}
+    if checkpoint.get('training_pipeline') == 'two_stage':
+        phase = checkpoint.get('phase')
+        mode = checkpoint.get('second_stage_mode')
+        if phase not in (1, 2) or mode not in ('joint', 'sequential'):
+            raise ValueError('Invalid two-stage checkpoint phase/mode')
+        expected_tasks = {'ph', 'pt'} if phase == 1 else expected_tasks
+        if set(checkpoint.get('tasks', [])) != expected_tasks:
+            raise ValueError('Checkpoint phase/task mismatch')
+        if phase == 2:
+            summary = checkpoint.get('phase_one')
+            if not isinstance(summary, dict) or {'best_epoch', 'best_score', 'completed_epoch',
+                    'global_step', 'history'} - summary.keys():
+                raise ValueError('Missing phase-one transition state')
+    if set(checkpoint['thresholds']) != expected_tasks:
+        raise ValueError('Checkpoint requires validation thresholds for all participating tasks')
     if any(not math.isfinite(v) or not 0 <= v <= 1 for v in checkpoint['thresholds'].values()):
         raise ValueError('Checkpoint thresholds must be finite probabilities')
     if not math.isfinite(checkpoint['temperature']) or checkpoint['temperature'] <= 0:

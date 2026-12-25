@@ -1,0 +1,29 @@
+# Relative to this file. Frozen seed-42 experts and their exact Gate v1 holdout.
+paths:
+  expert_config: plm_stage_final_FGM.yaml
+  joint: ../trained_model/PLM_Stage_final_FGM/seed_42/joint_20261207_212338/best.pt
+  sequential: ../trained_model/PLM_Stage_final_FGM/seed_42/sequential_20261207_212338/best.pt
+  v1_run_dir: ../trained_model/PLM_Stage_final_FGM_Gate_v1/seed_42/train_20261215_231553
+  output_root: ../trained_model/PLM_Stage_final_FGM_Adapter_v1
+
+stage_final_FGM_Adapter_v1:
+  variant: E7
+  seed: 42
+  split_seed: 42
+  validation_fraction: 0.2
+  bottleneck: 64
+  gate_hidden: 64
+  gate_bias: -2.0
+  temperature: 2.0
+  regularization: 0.001
+  max_scenario_drop: 0.005
+  dropout: 0.1
+  batch_size: 1024
+  learning_rate: 0.001
+  gate_learning_rate: 0.001
+  weight_decay: 0.0001
+  max_epochs: 100
+  patience: 10
+  min_delta: 0.0001
+  device: auto
+  num_workers: 2

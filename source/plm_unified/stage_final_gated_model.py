@@ -23,7 +23,7 @@ class StageFinalGatedBindingModel(StageMOEPTBindingModel):
 
     def __init__(self, config):
         super().__init__(config)
-        s = config.stage_final_gated
+        s = config.stage_MOE_PT
         self.consistency_margin = s.consistency_margin
         self.sample_fusion_enabled = s.sample_fusion_enabled
         self.sample_constraint_enabled = s.sample_constraint_enabled
@@ -59,14 +59,11 @@ class StageFinalGatedBindingModel(StageMOEPTBindingModel):
             if self.sample_constraint_enabled else ones)
         fused = hidden
         if self.pt_fusion_enabled:
-            fused, output.residue_beta = self.fusion(hidden, zpt, hm, peptide_mask)
             output.sample_fusion_gate = (self.sample_fusion(context).float().sigmoid().squeeze(-1)
                                         if self.sample_fusion_enabled else ones)
+            fused, output.residue_beta = self.fusion(hidden, zpt, hm, peptide_mask,
+                alpha=output.sample_fusion_gate if self.sample_fusion_enabled else None)
             output.fusion_beta = output.residue_beta * output.sample_fusion_gate[:, None]
-            if self.sample_fusion_enabled:
-                residual = self.fusion.projection(self.fusion.pt_norm(zpt))
-                fused = (hidden + output.fusion_beta[..., None].to(residual.dtype) * residual
-                         ).masked_fill(~peptide_mask.bool().unsqueeze(-1), 0)
         route_context = torch.cat([masked_mean(fused, peptide_mask), pm, hm, tm], -1)
         sequence, gates = self.moe['pht'](fused, route_context, peptide_mask, self.shared_experts, self.temperature)
         output.routing['pht'] = gates

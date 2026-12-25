@@ -1372,7 +1372,8 @@ and then frozen for all test and benchmark evaluation. We additionally report
 negative log-likelihood, Brier score and expected calibration error, since the
 consistency objective acts on probabilities and could in principle improve
 ordering while degrading calibration. Model selection during training uses the
-mean of the three validation AUPRC values.
+mean of the three task-wise validation scores, each defined as the arithmetic
+mean of AUROC and AUPRC.
 
 \subsection{Implementation details}\label{sec:method:impl}
 
@@ -1661,9 +1662,10 @@ anything beyond combining its own pair predictions, which
 Section~\ref{sec:discussion} identifies as the sharpest question this corpus
 permits.
 \item The three single-relation rows cannot use the model-selection rule of
-Section~\ref{sec:method:data}, which averages three validation AUPRC
+Section~\ref{sec:method:data}, which averages the three task-wise means of
+validation AUROC and AUPRC
 values; they select on their own relation's validation AUPRC. All other rows
-use the unchanged rule, and no row changes the epoch budget or the
+use the AUROC/AUPRC rule, and no row changes the epoch budget or the
 early-stopping criterion.
 \item The expert totals are stated explicitly for the all-shared and
 private-only rows, because moving capacity between the two modules without
@@ -2004,7 +2006,7 @@ Routing temperature $\tau$          & $2.0\rightarrow1.0$ over 5 epochs\\
 Batch size per task / evaluation    & 32 / 256\\
 Maximum epochs / patience           & 100 / 10\\
 Minimum improvement $\delta$        & $1\times10^{-4}$\\
-Selection metric                    & mean validation AUPRC\\
+Selection metric                    & mean task-wise (AUROC + AUPRC) / 2\\
 Seeds                               & 42, 3407, 2026\\
 \botrule
 \end{tabular*}

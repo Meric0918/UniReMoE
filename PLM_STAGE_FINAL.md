@@ -65,13 +65,54 @@ LT = mean_111 h(detach(pPHT), pPT) + mean_000,100 h(pPHT, detach(pPT))
 
 ## 评估、恢复与消融
 
-三个原生验证集 PR-AUC 的算术平均用于选模；PR-AUC 沿用 precision-recall 曲线梯形积分。各任务验证集按 MCC 选择阈值，测试与 benchmark 使用 checkpoint 阈值。一致性 margin 同样读取 checkpoint。
+早停和选模使用三个原生验证任务的 AUROC 均值与 AUPR 均值的算术平均，即 `((mean AUROC) + (mean AUPR)) / 2`；AUPR 沿用 precision-recall 曲线梯形积分。各任务验证集按 MCC 选择阈值，测试与 benchmark 使用 checkpoint 阈值。一致性 margin 同样读取 checkpoint。
 
 history、SwanLab 和评估 JSON 同时保存路由、beta、辅助 BCE、约束分量与有效样本数、当前权重以及一致性诊断。beta 按有效残基加权，排除 padding。PHT 诊断包含 111 召回、000/010/100 假阳性率，以及全体/适用/正向/负向组的违反率和平均超出幅度。预测 CSV 额外保存三个概率、可用标签、class_code、违反标记/幅度及 fusion_beta_mean。评估数据可只有 PHT 标签，缺失辅助标签时跳过对应标签感知诊断；二元预测的融合值为空。
 
 checkpoint 标识为 `stage_final_v1`。last.pt 保存 optimizer、scheduler、scaler、RNG、history、最佳模型和早停状态；仅支持本阶段同模式完整 epoch 边界恢复。恢复严格检查融合、损失、数据及缓存契约；旧阶段 checkpoint 不可直接加载。
 
 消融配置：关闭 pt_fusion_enabled 得到 consis 的网络路径；将两项辅助权重及两项一致性权重全部设为零，仅保留 PT 融合与原生监督；也可单独关闭一致性项。关闭融合保留已注册的融合参数，但不参与前向和更新。相同权重的 eval 输出可对照旧模型；不同随机初始化或训练过程不承诺逐位一致。
+
+## 两阶段训练（可选新入口）
+
+第一阶段每轮先完整训练 PH，再完整训练 PT，随后只在 PH/PT 验证集评估。
+早停和选模分数为 `(PH_AUROC + PH_AUPR + PT_AUROC + PT_AUPR) / 4`，
+`patience` 固定为 10；轮数上限沿用配置中的 `max_epochs`，其余超参数不变。
+不使用 PHT 训练或验证数据，不引入 stage1 的额外 warmup、FGM 或单任务独立早停。
+数据审计和缓存检查仍遵循原流程。
+
+第一阶段结束后加载该阶段最佳完整模型权重，重建 optimizer、scheduler 和 scaler，
+重置 epoch、早停计数、温度及损失 warmup 日程，再按指定模式训练 PH/PT/PHT。
+第二阶段使用六项 AUROC/AUPR 的均值选模，`patience` 和所有超参数沿用配置。
+每个阶段分别拥有 `max_epochs` 的轮数预算；第二阶段默认为 joint。
+
+```bash
+# PH/PT 交替 → 联合训练
+./run_stage_final.sh train-two-stage --second-stage-mode joint \
+  --output-dir trained_model/PLM_Stage_final/two_stage_joint_seed42
+
+# PH/PT 交替 → 顺序训练
+./run_stage_final.sh train-two-stage --second-stage-mode sequential \
+  --output-dir trained_model/PLM_Stage_final/two_stage_sequential_seed42
+
+# 从任一阶段的 last.pt 恢复；第二阶段模式须与原训练一致
+./run_stage_final.sh resume-two-stage --second-stage-mode sequential \
+  --resume trained_model/PLM_Stage_final/two_stage_sequential_seed42/phase1/last.pt
+
+# 最终评估与 benchmark 使用第二阶段最佳模型
+./run_stage_final.sh evaluate \
+  --checkpoint trained_model/PLM_Stage_final/two_stage_joint_seed42/phase2/best.pt
+./run_stage_final.sh benchmark \
+  --checkpoint trained_model/PLM_Stage_final/two_stage_joint_seed42/phase2/best.pt
+```
+
+也可直接使用 `python source/train_plm_stage_final_two_stage.py`，支持原有训练 CLI 参数。
+输出目录包含 `phase1/`、`phase2/`，各自保存 `best.pt`、`last.pt` 和 `history.json`；
+根目录保存两阶段汇总历史。SwanLab 使用同一个 run，指标以 `phase1/`、`phase2/` 区分，
+全程 step 持续递增。阶段切换前中断可从已完成的 `phase1/last.pt` 恢复，自动进入第二阶段；
+第二阶段开始后应使用 `phase2/last.pt` 恢复。
+第一阶段 checkpoint 仅含 PH/PT 验证阈值，单独评估时需指定 `--tasks ph pt`。
+原 `train`、`train-sequential` 入口及其恢复方式不变。
 
 ## 验证
 

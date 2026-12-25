@@ -50,6 +50,7 @@ class BranchMoE(nn.Module):
         self.router = nn.Sequential(nn.Linear(context_dim, settings.gate_hidden_dim), nn.GELU(),
                                     nn.Linear(settings.gate_hidden_dim, 4))
         self.dropout = nn.Dropout(settings.dropout)
+        self.residual_gate = None
 
     def forward(self, hidden, context, mask, shared_experts, temperature):
         if temperature <= 0:
@@ -59,7 +60,10 @@ class BranchMoE(nn.Module):
         normalized = self.norm(hidden)
         values = torch.stack([module(normalized) for module in (*shared_experts, *self.experts)], dim=2)
         mixed = (values * gates[:, None, :, None].to(values.dtype)).sum(2)
-        return (hidden + self.dropout(mixed)).masked_fill(~mask.bool().unsqueeze(-1), 0), gates
+        residual = self.dropout(mixed)
+        if self.residual_gate is not None:
+            residual = residual * self.residual_gate()
+        return (hidden + residual).masked_fill(~mask.bool().unsqueeze(-1), 0), gates
 
 
 class AttentionPooling(nn.Module):

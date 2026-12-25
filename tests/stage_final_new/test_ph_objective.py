@@ -19,21 +19,25 @@ from source.plm_unified.stage_final_data import audit_stage_final_data, open_cac
 from source.plm_unified.stage_final_model import StageFinalBindingModel
 from source.plm_unified.stage_final_new import (
     StageFinalNewBindingModel, StageFinalNewSettings, compute_stage_final_new_loss, load_stage_final_new_config)
+from source.plm_unified.stage_final_new_gated import (
+    StageFinalNewGatedBindingModel, load_stage_final_new_gated_config)
 from source.plm_unified.stage_final_sequential_trainer import StageFinalSequentialTrainer
 from source.plm_unified.stage_final_trainer import StageFinalTrainer
 from source.plm_unified.trainer import set_global_seed
 
 
 @pytest.fixture
-def experiment(tmp_path):
+def experiment(tmp_path, request):
+    stage = getattr(request, 'param', 'stage_final_new')
     baseline, path = fixture(tmp_path)
     raw = baseline.to_dict()
     settings = raw.pop('stage_final')
     del settings['aux_pt_weight'], settings['pt_implication_lambda']
-    raw['stage_final_new'] = settings
-    raw['paths']['output_root'] = str(tmp_path / 'stage_final_new_output')
+    raw[stage] = settings
+    raw['paths']['output_root'] = str(tmp_path / f'{stage}_output')
     path.write_text(yaml.safe_dump(raw))
-    return baseline, load_stage_final_new_config(path), path
+    loader = load_stage_final_new_gated_config if stage == 'stage_final_new_gated' else load_stage_final_new_config
+    return baseline, loader(path), path
 
 
 def objective(codes):
@@ -105,23 +109,29 @@ def test_optional_triplet_columns(experiment, tmp_path):
         read_task_records(path, 'pht', config.model, expected_split='train', ph_only_triplets=True)
 
 
+@pytest.mark.parametrize('experiment', ['stage_final_new', 'stage_final_new_gated'], indirect=True)
 @pytest.mark.parametrize('mode, trainer_type', [('joint', StageFinalTrainer), ('sequential', StageFinalSequentialTrainer)])
 def test_training_resume_and_evaluation(experiment, tmp_path, mode, trainer_type):
     _, config, path = experiment
     run_dir = tmp_path / 'full'
+    gated = config.stage_name == 'stage_final_new_gated'
+    model_type = StageFinalNewGatedBindingModel if gated else StageFinalNewBindingModel
     suffix = '' if mode == 'joint' else '-sequential'
 
     def run(action, *args):
-        subprocess.run([str(ROOT / 'run_stage_final_new.sh'), action, '--config', str(path), *map(str, args)],
+        subprocess.run([str(ROOT / f'run_{config.stage_name}.sh'), action, '--config', str(path), *map(str, args)],
                        check=True)
 
     run('train' + suffix, '--output-dir', run_dir)
     last = load_checkpoint(run_dir / 'last.pt', config=config)
-    assert last['architecture'] == 'stage_final_new_v1'
+    assert last['architecture'] == f'{config.stage_name}_v1'
     assert last['training_mode'] == mode
     assert not any(key in json.dumps(last['history']) for key in ('pt_implication', 'aux_pt_bce', 'pt_negative', 'pt_positive'))
     for epoch in last['history']:
         assert set(epoch['training']['loss_details']['weights']) == {'hierarchy'}
+        if gated:
+            assert epoch['training']['sample_gates']['sample_constraint_gate']['samples'] > 0
+            assert epoch['training']['residue_beta']['residues'] == epoch['training']['fusion']['residues']
         assert 'pt/native_bce' in epoch['training']['loss_details']['components']
 
     datasets, audit = audit_stage_final_data(config)
@@ -131,7 +141,7 @@ def test_training_resume_and_evaluation(experiment, tmp_path, mode, trainer_type
     partial = tmp_path / 'partial'
     try:
         set_global_seed(config.stage_final.seed)
-        trainer = trainer_type(StageFinalNewBindingModel(config), config, datasets, caches,
+        trainer = trainer_type(model_type(config), config, datasets, caches,
                                audit['dataset_fingerprint'], partial)
         trainer.fit(stop_after_epoch=1)
     finally:
@@ -164,6 +174,10 @@ def test_training_resume_and_evaluation(experiment, tmp_path, mode, trainer_type
         applicable = constraints['hierarchy']['applicable']
         with next(dest.glob('pht*predictions.csv')).open() as handle:
             predictions = list(csv.DictReader(handle))
+        if gated:
+            for gate in ('sample_fusion_gate', 'sample_constraint_gate'):
+                assert pht['sample_gates'][gate]['samples'] == pht['metrics']['samples']
+                assert 0 < float(predictions[0][gate]) <= 1
         assert 'pt_implication_excess' not in predictions[0]
         if action == 'benchmark':
             assert pht['consistency']['classes']['100']['samples'] == 1

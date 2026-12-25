@@ -1,0 +1,22 @@
+paths:
+  consis: ../trained_model/PLM_Stage_MOE_consis/seed_42/sequential_20261106_152222/best.pt
+  moe_pt: ../trained_model/PLM_Stage_MOE_PT/sequential_seed42_20261103_202153/best.pt
+  dataset: ../dataset
+  output_root: ../trained_model/PLM_Stage_MOE_Gate_v1
+stage_MOE_Gate_v1:
+  seed: 42
+  split_seed: 42
+  validation_fraction: 0.2
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  regularization: 0.01
+  dropout: 0.1
+  batch_size: 1024
+  max_epochs: 100
+  patience: 10
+  min_delta: 0.0001
+  num_workers: 2
+  device: auto
+swanlab:
+  project: unifyimmun
+  mode: disabled

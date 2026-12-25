@@ -1,0 +1,24 @@
+# Paths are relative to this file. Match the v1 frozen pair and split exactly.
+paths:
+  expert_config: plm_stage_final_FGM.yaml
+  joint: ../trained_model/PLM_Stage_final_FGM/seed_42/joint_20261207_212338/best.pt
+  sequential: ../trained_model/PLM_Stage_final_FGM/seed_42/sequential_20261207_212338/best.pt
+  v1_run_dir: ../trained_model/PLM_Stage_final_FGM_Gate_v1/seed_42/train_20261215_231553
+  output_root: ../trained_model/PLM_Stage_final_FGM_Gate_MOE_v2
+
+stage_final_FGM_Gate_MOE_v2:
+  seed: 42
+  split_seed: 42
+  validation_fraction: 0.2
+  dropout: 0.1
+  batch_size: 1024
+  max_epochs: 100
+  patience: 10
+  min_delta: 0.0001
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  regularization: 0.01
+  device: auto
+  num_workers: 2
+  permutations: 20
+  permutation_seed: 42

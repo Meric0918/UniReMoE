@@ -15,14 +15,15 @@ case "$ACTION" in
   audit) SCRIPT=audit_plm_stage_final_data.py ;;
   cache) SCRIPT=precompute_plm_stage_final_embeddings.py ;;
   train) SCRIPT=train_plm_stage_final.py ;;
+  train-two-stage|resume-two-stage) SCRIPT=train_plm_stage_final_two_stage.py ;;
   train-sequential) SCRIPT=train_plm_stage_final_sequential.py ;;
   resume) SCRIPT=train_plm_stage_final.py ;;
   resume-sequential) SCRIPT=train_plm_stage_final_sequential.py ;;
   evaluate) SCRIPT=evaluate_plm_stage_final.py ;;
   benchmark) SCRIPT=evaluate_plm_stage_final_benchmarks.py ;;
-  *) echo "Usage: $0 {audit|cache|train|train-sequential|resume|resume-sequential|evaluate|benchmark} [options]" >&2; exit 2 ;;
+  *) echo "Usage: $0 {audit|cache|train|train-sequential|train-two-stage|resume-two-stage|resume|resume-sequential|evaluate|benchmark} [options]" >&2; exit 2 ;;
 esac
-if [[ "$ACTION" == resume || "$ACTION" == resume-sequential ]]; then
+if [[ "$ACTION" == resume || "$ACTION" == resume-sequential || "$ACTION" == resume-two-stage ]]; then
   HAS_RESUME=false
   for ARG in "$@"; do
     if [[ "$ARG" == --resume || "$ARG" == --resume=* ]]; then HAS_RESUME=true; fi

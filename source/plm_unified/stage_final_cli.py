@@ -4,6 +4,7 @@ import argparse
 import gc
 import json
 import os
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 import sys
@@ -51,9 +52,11 @@ def parser_for(action, stage='stage_final'):
         parser.add_argument('--include-benchmarks', action='store_true')
     if action == 'cache':
         parser.add_argument('--overwrite', action='store_true')
-    if action in ('train', 'train-sequential'):
+    if action in ('train', 'train-sequential', 'train-two-stage'):
         parser.add_argument('--resume', type=Path)
         parser.add_argument('--swanlab-mode', choices=('online', 'offline', 'local', 'disabled'))
+    if action == 'train-two-stage':
+        parser.add_argument('--second-stage-mode', choices=('joint', 'sequential'), default='joint')
     if action == 'train-sequential':
         parser.epilog = ('Each round runs one full PH pass, then PT, then PHT; every batch updates parameters. '
                          'Validation/early stopping occur after all three tasks. '
@@ -149,10 +152,14 @@ def evaluate(config, args, action, caches, output, model_type=StageFinalBindingM
     for entity, cache in caches.items():
         if checkpoint['encoders'][entity]['checkpoint_fingerprint'] != cache.manifest['model']['checkpoint_fingerprint']:
             raise ValueError(f'{entity}: checkpoint/cache encoder mismatch')
+    if checkpoint.get('training_pipeline') == 'two_stage' and checkpoint.get('phase') == 1:
+        if set(args.tasks) - set(checkpoint['tasks']):
+            raise ValueError('Phase-one checkpoints support only --tasks ph pt; use phase2/best.pt for PHT')
     model = model_type(config).to(resolve_device(config.stage_final.device))
     model.load_state_dict(checkpoint['model'], strict=True)
     model.temperature = checkpoint['temperature']
-    model.consistency_margin = checkpoint['config'][config.stage_name]['consistency_margin']
+    if not hasattr(model, 'consistency_margins'):
+        model.consistency_margin = checkpoint['config'][config.stage_name]['consistency_margin']
     datasets, audit = audit_with_report(config, output)
     paths = benchmark_paths(config) if action == 'benchmark' else {
         task: [config.paths.data_root / task.upper() / f'{args.split}.csv'] for task in args.tasks}
@@ -180,6 +187,21 @@ def evaluate(config, args, action, caches, output, model_type=StageFinalBindingM
             values['data'] = stats
             values['cold_audit'] = cold_report(records, path, datasets['train'])
             result['results'][key] = values
+    if hasattr(model, 'consistency_weight_report'):
+        saved = checkpoint['config'][config.stage_name]
+        schedule = replace(config.stage_final, consistency_warmup_epochs=saved['consistency_warmup_epochs'],
+                           consistency_ramp_epochs=saved['consistency_ramp_epochs'])
+        ramp = schedule.consistency_ramp(checkpoint['epoch'])
+        if checkpoint.get('phase') == 1:
+            ramp = 0.0
+        result['consistency_weights'] = model.consistency_weight_report(ramp)
+    if hasattr(model, 'task_gate_report'):
+        result['task_gates'] = model.task_gate_report()
+    if config.stage_name == 'stage_final_manual':
+        result['manual_routing'] = {
+            name: getattr(config.stage_final, name)
+            for name in ('eval_use_selector', 'pt_fusion_enabled', 'consistency_enabled')}
+        result['manual_routing']['selector_sha256'] = bytes(model.selector.source_sha256.cpu().tolist()).hex()
     write_json(output / 'metrics.json', result)
     lines = [f'# {model.architecture} evaluation', '', f'Checkpoint: `{args.checkpoint}`', '',
              '| Dataset | N | AUROC | AUPRC | MCC | F1 | Threshold | Cold audit |',
@@ -198,17 +220,47 @@ def evaluate(config, args, action, caches, output, model_type=StageFinalBindingM
         for code, stats in value['consistency']['classes'].items():
             rate = stats.get('recall', stats.get('false_positive_rate'))
             lines.append(f'| {code} | {stats["samples"]} | {rate if rate is not None else "N/A"} |')
-        lines.extend(['', '| Constraint | Scope | Samples | Violation rate | Mean excess |',
-                      '|---|---|---:|---:|---:|'])
+        separate_margins = 'margins' in value['consistency']
+        reference = ' Reference violation rate (margin 0.05) |' if separate_margins else ''
+        lines.extend(['', '| Constraint | Scope | Samples | Violation rate | Mean excess |' + reference,
+                      '|---|---|---:|---:|---:|' + ('---:|' if separate_margins else '')])
         for name, scopes in value['consistency']['constraints'].items():
             for scope, stats in scopes.items():
-                lines.append(f'| {name} | {scope} | {stats["samples"]} | {stats["violation_rate"]} | {stats["mean_excess"]} |')
+                row = f"| {name} | {scope} | {stats['samples']} | {stats['violation_rate']} | {stats['mean_excess']} |"
+                if separate_margins:
+                    row += f" {stats['reference_violation_rate']} |"
+                lines.append(row)
+    if 'consistency_weights' in result:
+        weights = result['consistency_weights']
+        lines.extend(['', '## Consistency weights', ''])
+        if 'margins' in weights:
+            lines.extend(['| Constraint | Learned weight | After warmup/ramp | Learned margin |',
+                          '|---|---:|---:|---:|'])
+        else:
+            lines.extend([f"Margin: {weights['margin']}", '',
+                          '| Constraint | Learned weight | After warmup/ramp |', '|---|---:|---:|'])
+        for name, value in weights['base'].items():
+            row = f"| {name} | {value:.8f} | {weights['effective'][name]:.8f} |"
+            if 'margins' in weights:
+                row += f" {weights['margins'][name]:.8f} |"
+            lines.append(row)
+    if 'task_gates' in result:
+        gates = result['task_gates']
+        lines.extend(['', '## Task gates', '', '| Head | Expert residual | Supervision |', '|---|---:|---:|'])
+        for task in TASKS:
+            lines.append(f'| {task} | {gates["feature"][task]:.6f} | {gates["supervision"][task]:.6f} |')
+        lines.extend(['', '## Residue fusion gate', '', '| Dataset | Residues | Mean β | SD β |', '|---|---:|---:|---:|'])
+        for key, value in result['results'].items():
+            fusion = value['fusion']
+            if fusion['residues']:
+                lines.append(f'| {key} | {fusion["residues"]} | {fusion["mean"]:.6f} | {fusion["std"]:.6f} |')
     (output / 'metrics.md').write_text('\n'.join(lines) + '\n')
     return result
 
 
 def main(action, argv=None, *, config_loader=load_stage_final_config, model_type=StageFinalBindingModel,
-         stage='stage_final', evaluation_setup=None):
+         stage='stage_final', evaluation_setup=None, trainer_type=None,
+         sequential_trainer_type=None, two_stage_trainer_type=None):
     args = parser_for(action, stage).parse_args(argv)
     checkpoint = None
     if evaluation_setup is not None and action in ('evaluate', 'benchmark'):
@@ -225,9 +277,11 @@ def main(action, argv=None, *, config_loader=load_stage_final_config, model_type
     set_global_seed(config.stage_final.seed)
     stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
     output = args.output_dir or config.paths.output_root / f'seed_{config.stage_final.seed}' / f'{action}_{stamp}'
-    is_training = action in ('train', 'train-sequential')
+    is_training = action in ('train', 'train-sequential', 'train-two-stage')
     if is_training and args.resume and args.output_dir is None:
         output = args.resume.resolve().parent
+        if action == 'train-two-stage' and output.name in ('phase1', 'phase2'):
+            output = output.parent
     output = Path(output).resolve()
     if is_training and not args.resume and output.exists() and any(output.iterdir()):
         raise FileExistsError(f'Training output directory is not empty: {output}')
@@ -249,13 +303,32 @@ def main(action, argv=None, *, config_loader=load_stage_final_config, model_type
     if is_training:
         if args.resume:
             checkpoint = load_checkpoint(args.resume, config=config, role='last')
+            if hasattr(config, 'prepare_resume'):
+                config.prepare_resume(checkpoint)
+        if getattr(config.stage_final, 'fgm_enabled', False):
+            from .stage_final_FGM_trainer import StageFinalFGMTrainer, StageFinalFGMSequentialTrainer
+            from .stage_final_FGM_two_stage_trainer import StageFinalFGMTwoStageTrainer
+            trainer_type = StageFinalFGMTrainer
+            sequential_trainer_type = StageFinalFGMSequentialTrainer
+            two_stage_trainer_type = StageFinalFGMTwoStageTrainer
+            if 'FGM' not in config.swanlab.tags:
+                config.swanlab.tags = [*config.swanlab.tags, 'FGM']
         datasets, report = audit_with_report(config, output)
     caches = open_caches(config)
     try:
         if is_training:
             model = model_type(config).to(resolve_device(config.stage_final.device))
-            trainer_class = StageFinalSequentialTrainer if action == 'train-sequential' else StageFinalTrainer
-            trainer = trainer_class(model, config, datasets, caches, report['dataset_fingerprint'], output)
+            trainer_class = (
+                (sequential_trainer_type or StageFinalSequentialTrainer)
+                if action == 'train-sequential'
+                else (trainer_type or StageFinalTrainer))
+            trainer_kwargs = {}
+            if action == 'train-two-stage':
+                from .stage_final_two_stage_trainer import StageFinalTwoStageTrainer
+                trainer_class = two_stage_trainer_type or StageFinalTwoStageTrainer
+                trainer_kwargs['second_stage_mode'] = args.second_stage_mode
+            trainer = trainer_class(model, config, datasets, caches, report['dataset_fingerprint'], output,
+                                    **trainer_kwargs)
             if args.resume:
                 trainer.restore_checkpoint(checkpoint)
                 del checkpoint

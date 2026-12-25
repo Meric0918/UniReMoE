@@ -10,28 +10,83 @@ import torch
 from .stage_final_checkpoint import (atomic_save, capture_rng, restore_rng, load_checkpoint,
                                    model_contract, training_contract)
 from .stage_final_data import make_loader, move_batch, cache_identity
-from .stage_final_evaluation import autocast_context, RoutingStatistics, evaluate_validation, write_json
-from .stage_MOE_PT_evaluation import FusionStatistics
+from .stage_final_evaluation import autocast_context, StageFusionStatistics, RoutingStatistics, evaluate_validation, write_json
 from .stage_final_loss import LossStatistics
 from .stage_final_model import TASKS, forward_batch
 
 
 def build_stage_final_optimizer(model, settings):
-    routers, other = [], []
+    routers, other, consistency = [], [], []
+    if hasattr(model, 'epoch_consistency_parameters'):
+        consistency.extend(model.epoch_consistency_parameters())
+    consistency_ids = {id(p) for p in consistency}
     for name, param in model.named_parameters():
         if param.requires_grad:
-            is_gate = '.router.' in name or name.startswith(('fusion.gate.', 'sample_gate.'))
+            if id(param) in consistency_ids:
+                continue
+            if name == 'consistency_logit':
+                consistency.append(param)
+                continue
+            is_gate = ('.router.' in name or '.residual_gate.' in name or name == 'supervision_gate_logits'
+                       or name.startswith(('fusion.gate.', 'sample_gate.', 'sample_fusion.', 'sample_constraint.')))
             (routers if is_gate else other).append(param)
     groups = [{'name': 'modules', 'params': other, 'lr': settings.learning_rate},
               {'name': 'routers', 'params': routers, 'lr': settings.router_learning_rate}]
+    if consistency:
+        groups.append({'name': 'consistency', 'params': consistency,
+                       'lr': settings.router_learning_rate, 'weight_decay': 0.0})
     ids = [id(p) for group in groups for p in group['params']]
     if len(ids) != len(set(ids)) or set(ids) != {id(p) for p in model.parameters() if p.requires_grad}:
         raise ValueError('Every trainable parameter must occur exactly once')
     return torch.optim.AdamW(groups, weight_decay=settings.weight_decay)
 
 
+class _EpochConsistencyUpdate:
+    """Accumulate unscaled PHT gradients; retain Adam state in the checkpointed optimizer."""
+
+    def __init__(self, group):
+        self.group = group
+        self.gradient_sums = {p: torch.zeros_like(p) for p in group['params']}
+        self.counts = dict.fromkeys(self.gradient_sums, 0)
+        self.batches = 0
+        self.lr = None
+
+    def take_gradients(self):
+        gradients = {}
+        for p in self.gradient_sums:
+            if p.grad is not None:
+                gradients[p] = p.grad
+                p.grad = None  # AdamW skips this parameter, including momentum.
+        return gradients
+
+    def accumulate(self, gradients):
+        for p, gradient in gradients.items():
+            self.gradient_sums[p].add_(gradient)
+            self.counts[p] += 1
+        self.batches += 1
+        self.lr = self.group['lr']
+
+    def finish(self, optimizer, clip_norm):
+        if not self.batches:
+            return
+        optimizer.zero_grad(set_to_none=True)
+        for p, count in self.counts.items():
+            if count:
+                p.grad = self.gradient_sums[p].div_(count)
+        # Use the LR of the last contributing batch, before its scheduler step.
+        scheduled_lr = self.group['lr']
+        try:
+            self.group['lr'] = self.lr
+            torch.nn.utils.clip_grad_norm_(self.group['params'], clip_norm, error_if_nonfinite=True)
+            optimizer.step()
+        finally:
+            self.group['lr'] = scheduled_lr
+            optimizer.zero_grad(set_to_none=True)
+
+
 class StageFinalTrainer:
     training_mode = 'joint'
+    tasks = TASKS
 
     def __init__(self, model, config, datasets, caches, data_fingerprint, run_dir, *, tracker=None):
         config.validate()
@@ -57,23 +112,27 @@ class StageFinalTrainer:
         self.best_score = -math.inf
         self.best_payload = None
         self.history = []
-        self.validation_loaders = {t: make_loader(datasets['val'][t], t, caches, s) for t in TASKS}
+        self.validation_loaders = {t: make_loader(datasets['val'][t], t, caches, s) for t in self.tasks}
 
     def _epoch_step_budget(self):
         s = self.settings
         sizes = [min(len(self.datasets['train'][t]), s.limit_train_samples or len(self.datasets['train'][t]))
-                 for t in TASKS]
+                 for t in self.tasks]
         return min(max(math.ceil(n / s.batch_size) for n in sizes), s.max_steps_per_epoch or math.inf)
 
-    def _optimizer_step(self):
+    def _optimizer_step(self, epoch_update=None):
         """Apply accumulated gradients; advance the schedule only on a real update."""
         self.scaler.unscale_(self.optimizer)
+        # GradScaler has already checked all gradients for overflow.
+        gradients = epoch_update.take_gradients() if epoch_update is not None else None
         torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.settings.gradient_clip_norm,
                                       error_if_nonfinite=not self.scaler.is_enabled())
         before = self.scaler.get_scale()
         self.scaler.step(self.optimizer)
         self.scaler.update()
         if self.scaler.get_scale() >= before:
+            if gradients:
+                epoch_update.accumulate(gradients)
             self.scheduler.step()
             self.global_step += 1
             return True
@@ -84,14 +143,29 @@ class StageFinalTrainer:
             self.tracker.log(values, step=self.global_step)
 
     def train_epoch(self, epoch):
+        group = next((g for g in self.optimizer.param_groups if g['name'] == 'consistency'), None)
+        if group is None:
+            return self._train_batches(epoch)
+        update = _EpochConsistencyUpdate(group)
+        ramp = self.settings.consistency_ramp(epoch) if 'pht' in self.tasks else 0.0
+        weights_used = self.model.consistency_weight_report(ramp)
+        training = self._train_batches(epoch, update)
+        update.finish(self.optimizer, self.settings.gradient_clip_norm)
+        training['consistency_epoch_update'] = {
+            'weights_used': weights_used, 'contributing_batches': update.batches,
+            'optimizer_steps': int(update.batches > 0), 'lr': update.lr,
+        }
+        return training
+
+    def _train_batches(self, epoch, epoch_update=None):
         s = self.settings
         self.model.train()
         self.model.temperature = s.temperature(epoch)
-        loaders = {t: make_loader(self.datasets['train'][t], t, self.caches, s, training=True, epoch=epoch) for t in TASKS}
+        loaders = {t: make_loader(self.datasets['train'][t], t, self.caches, s, training=True, epoch=epoch) for t in self.tasks}
         iterators = {t: iter(loader) for t, loader in loaders.items()}
-        samples, sums = dict.fromkeys(TASKS, 0), dict.fromkeys(TASKS, 0.0)
+        samples, sums = dict.fromkeys(self.tasks, 0), dict.fromkeys(self.tasks, 0.0)
         routing = RoutingStatistics()
-        fusion = FusionStatistics()
+        fusion = StageFusionStatistics()
         balance_sum = 0.0
         loss_statistics = LossStatistics()
         if self.device.type == 'cuda':
@@ -102,7 +176,7 @@ class StageFinalTrainer:
         for step in range(self.steps_per_epoch):
             self.optimizer.zero_grad(set_to_none=True)
             valid_count = 0
-            for task in TASKS:
+            for task in self.tasks:
                 try:
                     raw = next(iterators[task])
                 except StopIteration:
@@ -122,23 +196,23 @@ class StageFinalTrainer:
                 sums[task] += float(result.supervised.detach()) * result.valid_labels
                 balance_sum += float(result.balance.detach())
                 routing.update(output.routing)
-                fusion.update(output.fusion_beta, batch['peptide_mask'], alpha=output.fusion_alpha)
+                fusion.update(output, batch['peptide_mask'])
                 loss_statistics.update(task, result)
             if valid_count:
-                successful_steps += int(self._optimizer_step())
+                successful_steps += int(self._optimizer_step(epoch_update))
             if (step + 1) % s.log_every_steps == 0:
                 print(json.dumps({'epoch': epoch, 'step': step + 1, 'steps': self.steps_per_epoch,
-                                  'loss': {t: sums[t] / max(samples[t], 1) for t in TASKS}}), flush=True)
+                                  'loss': {t: sums[t] / max(samples[t], 1) for t in self.tasks}}), flush=True)
                 self._log_tracking({'epoch': epoch, 'train_step': {
-                    'loss': {t: sums[t] / max(samples[t], 1) for t in TASKS},
-                    'loss_details': loss_statistics.result(), 'fusion': fusion.result(),
+                    'loss': {t: sums[t] / max(samples[t], 1) for t in self.tasks},
+                    'loss_details': loss_statistics.result(), **fusion.result(),
                     'temperature': self.model.temperature,
                     'lr': {g['name']: g['lr'] for g in self.optimizer.param_groups}}})
         if self.device.type == 'cuda':
             torch.cuda.synchronize(self.device)
         elapsed = time.monotonic() - start
-        return {'loss': {t: sums[t] / max(samples[t], 1) for t in TASKS}, 'sampled_rows': samples,
-                'loss_details': loss_statistics.result(), 'fusion': fusion.result(),
+        return {'loss': {t: sums[t] / max(samples[t], 1) for t in self.tasks}, 'sampled_rows': samples,
+                'loss_details': loss_statistics.result(), **fusion.result(),
                 'balance_loss': balance_sum / self.steps_per_epoch, 'routing': routing.result(),
                 'temperature': self.model.temperature, 'optimizer_steps': successful_steps,
                 'seconds': elapsed, 'samples_per_second': sum(samples.values()) / max(elapsed, 1e-9),
@@ -169,6 +243,10 @@ class StageFinalTrainer:
         self.model.load_state_dict(checkpoint['model'], strict=True)
         self.model.temperature = checkpoint['temperature']
         self.optimizer.load_state_dict(checkpoint['optimizer'])
+        # Older double-margin checkpoints used this group's previous update cadence.
+        for group in self.optimizer.param_groups:
+            if group['name'] == 'batch_consistency':
+                group['name'] = 'consistency'
         self.scheduler.load_state_dict(checkpoint['scheduler'])
         self.scaler.load_state_dict(checkpoint['scaler'])
         self.epoch, self.global_step = checkpoint['epoch'], checkpoint['global_step']
@@ -193,6 +271,11 @@ class StageFinalTrainer:
         end = min(self.settings.max_epochs, stop_after_epoch or self.settings.max_epochs)
         for epoch in range(self.epoch + 1, end + 1):
             training = self.train_epoch(epoch)
+            if hasattr(self.model, 'consistency_weight_report'):
+                ramp = self.settings.consistency_ramp(epoch) if 'pht' in self.tasks else 0.0
+                training['consistency_weights'] = self.model.consistency_weight_report(ramp)
+            if hasattr(self.model, 'task_gate_report'):
+                training['task_gates'] = self.model.task_gate_report()
             evaluation = evaluate_validation(self.model, self.validation_loaders, self.settings.mixed_precision)
             self.epoch = epoch
             if evaluation['score'] > self.best_score + self.settings.min_delta:
@@ -203,15 +286,15 @@ class StageFinalTrainer:
                 self.bad_epochs += 1
             self.history.append({'epoch': epoch, 'training': training, 'validation': evaluation})
             self._log_tracking({'epoch': epoch, 'train': training, 'val': evaluation,
-                                'early_stopping': {'bad_epochs': self.bad_epochs, 'best_aupr': self.best_score}})
+                                'early_stopping': {'bad_epochs': self.bad_epochs, 'best_score': self.best_score}})
             last = self._payload(evaluation, 'last')
             last.update(optimizer=self.optimizer.state_dict(), scheduler=self.scheduler.state_dict(),
                         scaler=self.scaler.state_dict(), rng=capture_rng(), best_score=self.best_score,
                         bad_epochs=self.bad_epochs, best_payload=self.best_payload, history=self.history)
             atomic_save(last, self.run_dir / 'last.pt')
             write_json(self.run_dir / 'history.json', self.history)
-            print(json.dumps({'epoch': epoch, 'validation_aupr': evaluation['score'],
-                              'best_aupr': self.best_score, 'bad_epochs': self.bad_epochs}), flush=True)
+            print(json.dumps({'epoch': epoch, 'validation_score': evaluation['score'],
+                              'best_score': self.best_score, 'bad_epochs': self.bad_epochs}), flush=True)
             if self.bad_epochs >= self.settings.patience:
                 break
         return self.history

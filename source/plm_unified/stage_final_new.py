@@ -6,6 +6,7 @@ import torch.nn.functional as F
 from .config import SwanLabConfig
 from .stage_MOE_loss import masked_bce
 from .stage_final_config import StageFinalConfig, StageFinalTrainingSettings, load_stage_final_config
+from .stage_final_gated_loss import weighted_group
 from .stage_final_loss import StageFinalLoss
 from .stage_final_model import StageFinalBindingModel
 
@@ -61,13 +62,32 @@ def compute_stage_final_new_loss(output, labels, masks, *, task, settings, epoch
         positive = valid & (ph == 1) & (pht == 1)
         negative = valid & (ph == 0) & (pht == 0)
         h, triple = (output.logits[t].float().sigmoid() for t in ('ph', 'pht'))
-        parts['hierarchy_positive'], counts['hierarchy_positive'] = directed_penalty(
-            triple.detach(), h, positive, settings.consistency_margin)
-        parts['hierarchy_negative'], counts['hierarchy_negative'] = directed_penalty(
-            triple, h.detach(), negative, settings.consistency_margin)
+        gates = None
+        if getattr(settings, 'sample_constraint_enabled', False):
+            gates = output.sample_constraint_gate
+            if gates is None or gates.shape != triple.shape:
+                raise ValueError('Expected one consistency gate per PHT sample')
+            if weights['hierarchy'] == 0:
+                gates = gates.detach()
+        regularization = native.new_zeros(())
+        for name, left, right, mask in (
+            ('hierarchy_positive', triple.detach(), h, positive),
+            ('hierarchy_negative', triple, h.detach(), negative),
+        ):
+            if gates is None:
+                parts[name], counts[name] = directed_penalty(left, right, mask, settings.consistency_margin)
+            else:
+                values = F.relu(left - right - settings.consistency_margin).square()
+                raw, parts[name], dispersion, _ = weighted_group(values, gates, mask)
+                counts[name] = counts[name + '_raw'] = int(mask.sum())
+                parts[name + '_raw'] = raw
+                regularization = regularization + dispersion
         parts['hierarchy'] = parts['hierarchy_positive'] + parts['hierarchy_negative']
         counts['hierarchy'] = counts['hierarchy_positive'] + counts['hierarchy_negative']
         total = supervised + weights['hierarchy'] * parts['hierarchy']
+        if gates is not None:
+            parts['gate_regularization'] = weights['hierarchy'] * settings.constraint_gate_regularization * regularization
+            total = total + parts['gate_regularization']
     balance = (output.routing[task].float().mean(0) - 0.25).square().sum() if count else native * 0
     total = total + settings.balance_lambda * balance
     parts.update(supervised=supervised, balance=balance, total=total)

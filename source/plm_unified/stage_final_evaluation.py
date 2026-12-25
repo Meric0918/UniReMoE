@@ -13,6 +13,7 @@ import torch.nn.functional as F
 from .stage_MOE_PT_evaluation import FusionStatistics
 from .metrics import compute_binary_metrics
 from .stage8_evaluation import select_mcc_threshold
+from .stage_final_gated_statistics import ScalarGateStatistics
 from .stage_final_data import move_batch
 from .stage_final_model import forward_batch
 
@@ -21,9 +22,12 @@ PH_HIERARCHY = ('hierarchy', 'ph', ('000', '010'))
 CONSTRAINTS = (PH_HIERARCHY, ('pt_implication', 'pt', ('000', '100')))
 
 
-def triplet_diagnostics(rows, threshold, margin, *, ph_only=False):
+def triplet_diagnostics(rows, threshold, margin, *, ph_only=False, margins=None):
     """Probability diagnostics use all rows; directed masks require complete labels."""
     result = {'margin': margin, 'classes': {}, 'constraints': {}}
+    if margins is not None:
+        result.pop('margin')
+        result.update(margins=margins, reference_margin=margin)
     for code in ('000', '010', '100', '111'):
         selected = [r for r in rows if r['class_code'] == code]
         rate = sum(r['p_pht'] >= threshold for r in selected) / len(selected) if selected else None
@@ -41,10 +45,15 @@ def triplet_diagnostics(rows, threshold, margin, *, ph_only=False):
                       'negative': [r for r in rows if r['complete_labels'] and r['class_code'] in negative_codes]}
         result['constraints'][name] = {}
         for scope, selected in scopes.items():
-            excess = [max(r['p_pht'] - r[f'p_{pair}'] - margin, 0.0) for r in selected]
+            active_margin = margin if margins is None else margins[name]
+            differences = [r['p_pht'] - r[f'p_{pair}'] for r in selected]
+            excess = [max(diff - active_margin, 0.0) for diff in differences]
             result['constraints'][name][scope] = {'samples': len(excess),
                 'violation_rate': sum(v > 0 for v in excess) / len(excess) if excess else None,
                 'mean_excess': sum(excess) / len(excess) if excess else None}
+            if margins is not None:
+                result['constraints'][name][scope]['reference_violation_rate'] = (
+                    sum(diff > margin for diff in differences) / len(differences) if differences else None)
     return result
 
 
@@ -66,6 +75,47 @@ def write_json(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(clean(value), indent=2, ensure_ascii=False, allow_nan=False), encoding='utf-8')
+
+
+class StageFusionStatistics:
+    """Summarize fusion and, when present, both triplet sample gates."""
+    def __init__(self):
+        self.fusion = FusionStatistics()
+        self.residue = FusionStatistics()
+        self.sample_gates = {}
+        self.selector_counts = None
+
+    def update(self, output, peptide_mask, rows=slice(None)):
+        classes = getattr(output, 'selector_classes', None)
+        if classes is not None:
+            if self.selector_counts is None:
+                self.selector_counts = {str(k): 0 for k in (1, 2, 3)}
+            for k in (1, 2, 3):
+                self.selector_counts[str(k)] += int((classes[rows] == k).sum())
+        mask = peptide_mask[rows]
+        if output.fusion_beta is not None:
+            alpha = output.fusion_alpha
+            if alpha is not None and alpha.ndim == 1:
+                alpha = alpha[rows]
+            self.fusion.update(output.fusion_beta[rows], mask, alpha=alpha)
+        residue = getattr(output, 'residue_beta', None)
+        if residue is not None:
+            self.residue.update(residue[rows], mask)
+        for name in ('sample_fusion_gate', 'sample_constraint_gate'):
+            gate = getattr(output, name, None)
+            if gate is not None:
+                if name not in self.sample_gates:
+                    self.sample_gates[name] = ScalarGateStatistics()
+                self.sample_gates[name].update(gate[rows])
+
+    def result(self):
+        report = {'fusion': self.fusion.result()}
+        if self.selector_counts is not None:
+            report['selector_classes'] = dict(self.selector_counts)
+        if self.sample_gates:
+            report['sample_gates'] = {k: v.result() for k, v in self.sample_gates.items()}
+            report['residue_beta'] = self.residue.result()
+        return report
 
 
 class RoutingStatistics:
@@ -99,10 +149,13 @@ def evaluate_task(model, loader, task, *, precision='none', threshold=None, sele
     device = next(model.parameters()).device
     labels, probabilities, rows = [], [], []
     ph_only = model.ph_only_triplets
+    margins = None
+    if task == 'pht' and hasattr(model, 'consistency_margins'):
+        margins = {name: float(m) for name, m in model.consistency_margins().items()}
     prediction_tasks = ('ph', 'pht') if ph_only else ('ph', 'pt', 'pht')
     diagnostics = []
     stats = RoutingStatistics()
-    fusion = FusionStatistics()
+    fusion = StageFusionStatistics()
     loss_sum, count = 0.0, 0
     for raw in loader:
         batch = move_batch(raw, device)
@@ -122,9 +175,7 @@ def evaluate_task(model, loader, task, *, precision='none', threshold=None, sele
         probabilities.extend(probs.tolist())
         stats.update({t: g[valid] for t, g in output.routing.items()})
         alpha = output.fusion_alpha
-        if output.fusion_beta is not None:
-            valid_alpha = alpha[valid] if alpha is not None and alpha.ndim == 1 else alpha
-            fusion.update(output.fusion_beta[valid], batch['peptide_mask'][valid], alpha=valid_alpha)
+        fusion.update(output, batch['peptide_mask'], valid)
         details = {}
         if task == 'pht':
             indices = valid.nonzero().flatten().cpu().tolist()
@@ -133,6 +184,12 @@ def evaluate_task(model, loader, task, *, precision='none', threshold=None, sele
                 raise FloatingPointError('Non-finite auxiliary prediction')
             if prediction_path and alpha is not None:
                 sample_alphas = alpha.expand_as(logits).cpu().tolist()
+            sample_gates = {}
+            if prediction_path:
+                for name in ('sample_fusion_gate', 'sample_constraint_gate', 'selector_classes'):
+                    gate = getattr(output, name, None)
+                    if gate is not None:
+                        sample_gates[name] = gate.cpu().tolist()
             for index in indices:
                 record = raw['records'][index]
                 complete = record.masks[0] and record.masks[2] if ph_only else all(record.masks)
@@ -144,12 +201,16 @@ def evaluate_task(model, loader, task, *, precision='none', threshold=None, sele
                              for j, t in enumerate(('ph', 'pt', 'pht')) if t in prediction_tasks},
                           **{f'p_{t}': predictions[t][index] for t in predictions}}
                 if prediction_path:
+                    detail.update({k: values[index] for k, values in sample_gates.items()})
                     detail['fusion_alpha'] = sample_alphas[index] if alpha is not None else None
                 for name, pair, _ in ((PH_HIERARCHY,) if ph_only else CONSTRAINTS):
                     if ph_only and (not complete or detail['y_ph'] != detail['y_pht']):
                         detail[f'{name}_excess'] = detail[f'{name}_violation'] = None
                         continue
-                    excess = max(detail['p_pht'] - detail[f'p_{pair}'] - model.consistency_margin, 0.0)
+                    margin = model.consistency_margin if margins is None else margins[name]
+                    excess = max(detail['p_pht'] - detail[f'p_{pair}'] - margin, 0.0)
+                    if margins is not None and prediction_path:
+                        detail[f'{name}_margin'] = margin
                     detail[f'{name}_excess'] = excess
                     detail[f'{name}_violation'] = excess > 0
                 details[index] = detail
@@ -182,17 +243,22 @@ def evaluate_task(model, loader, task, *, precision='none', threshold=None, sele
             writer.writeheader()
             for row in rows:
                 writer.writerow({**row, 'prediction': int(row['probability'] >= threshold), 'threshold': threshold})
-    result = {'metrics': metrics, 'threshold': float(threshold), 'routing': stats.result(), 'fusion': fusion.result()}
+    result = {'metrics': metrics, 'threshold': float(threshold), 'routing': stats.result(), **fusion.result()}
     if task == 'pht':
-        result['consistency'] = triplet_diagnostics(diagnostics, threshold, model.consistency_margin, ph_only=ph_only)
+        result['consistency'] = triplet_diagnostics(diagnostics, threshold, model.consistency_margin, ph_only=ph_only, margins=margins)
     return result
 
 
 def evaluate_validation(model, loaders, precision):
     tasks = {task: evaluate_task(model, loader, task, precision=precision, select_threshold=True)
              for task, loader in loaders.items()}
-    score = sum(value['metrics']['aupr'] for value in tasks.values()) / 3
+    if not tasks:
+        raise ValueError('Validation requires at least one task')
+    mean_auroc = sum(value['metrics']['auroc'] for value in tasks.values()) / len(tasks)
+    mean_aupr = sum(value['metrics']['aupr'] for value in tasks.values()) / len(tasks)
+    score = (mean_auroc + mean_aupr) / 2
     if not math.isfinite(score):
-        raise ValueError('All three validation tasks need finite AUPRC')
-    return {'tasks': tasks, 'score': score, 'selection_metric': 'mean_task_pr_auc',
+        raise ValueError('All validation tasks need finite AUROC and AUPR')
+    return {'tasks': tasks, 'score': score, 'selection_metric': 'mean_task_auroc_aupr',
+            'mean_auroc': mean_auroc, 'mean_aupr': mean_aupr,
             'thresholds': {task: value['threshold'] for task, value in tasks.items()}}
